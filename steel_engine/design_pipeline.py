@@ -1031,15 +1031,10 @@ def group_check_rows(res, tags, elem_results, t_gov):
     return group_strength_row(rows, wst), wst
 
 
-def sfrs_beam_tags(reg, info0):
-    """Beams that are part of the lateral system: moment-frame beams (both ends rigid) and braced-bay beams
-    (a brace frames into the bay at the beam's level)."""
-    rel = info0.get("beam_rel") or {}
+def braced_bay_beams(reg):
+    """Horizontal members spanning a bay that contains a diagonal at that level."""
     bays = set()
-    col_nodes = set()
     for t, (kind, sec, n1, n2) in reg.items():
-        if kind == "col":
-            col_nodes |= {n1, n2}
         if kind == "brace":
             l1 = ((n1 % 100000) // 100, n1 % 100); l2 = ((n2 % 100000) // 100, n2 % 100)
             for k in (n1 // 100000, n2 // 100000):
@@ -1051,7 +1046,18 @@ def sfrs_beam_tags(reg, info0):
         l1 = ((n1 % 100000) // 100, n1 % 100); l2 = ((n2 % 100000) // 100, n2 % 100)
         if (frozenset((l1, l2)), n1 // 100000) in bays:
             out.add(t)
-        elif rel.get(t) and rel[t][0] == "none" and n1 in info0.get("moment_nodes", set()) and n2 in info0.get("moment_nodes", set()):
+    return out
+
+
+def sfrs_beam_tags(reg, info0):
+    """Beams in braced bays or with moment connections to the lateral system."""
+    out = braced_bay_beams(reg)
+    rel = info0.get("beam_rel") or {}
+    col_nodes = {n for kind, _, n1, n2 in reg.values() if kind == "col" for n in (n1, n2)}
+    for t, (kind, sec, n1, n2) in reg.items():
+        if kind != "beam" or t in out:
+            continue
+        if rel.get(t) and rel[t][0] == "none" and n1 in info0.get("moment_nodes", set()) and n2 in info0.get("moment_nodes", set()):
             out.add(t)
         elif rel.get(t) and rel[t][0] in ("I", "J"):
             # one end pinned, the other rigid (e.g. the corner bay of a perimeter moment frame whose corner column
@@ -1096,6 +1102,8 @@ def section12_model_data(cfg, reg, length, role_of, env, per_case_tags, cases, i
         fam[c[0]] = ("12.2.3" if ("is800_12_2_3" in tg or "is18168_5_5" in tg) else
                      ("service" if m.get("service") else "table4"))
     sfrs_beams = per_case_tags.get("lateral_beams") or set()
+    braced_beams = braced_bay_beams(reg)
+    floor_elevations = E.zlevels(cfg)[1:]
     NF = len(cfg["heights"])
     _peb_span = lambda t: None
     try:
@@ -1139,6 +1147,7 @@ def section12_model_data(cfg, reg, length, role_of, env, per_case_tags, cases, i
         rec["sfrs"] = role_of[t] in ("brace", "lateral_col") or (kind == "beam" and t in sfrs_beams)
         if kind == "beam":
             rec["release_major"] = ((info0.get("beam_rel") or {}).get(t) or ("none", "none"))[0]   # none | I | J | both
+            rec["braced_bay"] = t in braced_beams
         rec["level"] = n1 // 100000 if kind != "col" else n2 // 100000
         rec["roof"] = (kind == "beam" and n1 // 100000 >= NF)
         if kind == "brace":
@@ -1196,12 +1205,23 @@ def section12_model_data(cfg, reg, length, role_of, env, per_case_tags, cases, i
             Lh = math.hypot(dx, dy); L3 = math.sqrt(dx * dx + dy * dy + dz * dz) or 1.0
             if kind in ("brace", "beam"):
                 rec["frame_dir"] = "X" if abs(dx) >= abs(dy) else "Y"
+                # Skew and vertical members need a declared frame assignment before a
+                # direction-specific detailing rule can be applied.
+                rec["section18_frame_dir"] = (rec["frame_dir"] if Lh > 0 and
+                    min(abs(dx), abs(dy)) <= 1e-6*Lh else None)
             if kind == "brace":
                 rec["cos_h"] = Lh / L3
                 # brace line = (frame direction, grid line perpendicular coordinate)
                 rec["line"] = "%s@%.0f" % (rec["frame_dir"], c1[1] if rec["frame_dir"] == "X" else c1[0])
             if kind == "col":
                 rec["major_axis_plane"] = (info0.get("col_dir") or {}).get(t)
+                # Internal mesh tags (for example at a crane bracket) do not
+                # encode the floor number. Use the physical storey for continuity.
+                lo, hi = sorted((c1[2], c2[2]))
+                middle = (lo + hi)/2
+                crosses_floor = any(lo + 1e-6 < z < hi - 1e-6 for z in floor_elevations[:-1])
+                rec["section18_storey"] = (None if crosses_floor else
+                    1 + sum(z < middle for z in floor_elevations[:-1]))
         except Exception:
             pass
         members.append(rec)
@@ -1263,7 +1283,8 @@ def section12_cfg(cfg):
                    height_m=G.building_height_m(cfg), brace_config=cfg.get("brace_config"),
                    apply_is18168=cfg.get("apply_is18168"), eor_weld_exception=cfg.get("eor_weld_exception"),
                    is18168_table2=cfg.get("is18168_table2"))
-    s12_cfg.update({k: cfg[k] for k in ("occupancy", "scwb_pu_basis", "beam_lateral_bracing", "is800_edition") if k in cfg})
+    s12_cfg.update({k: cfg[k] for k in ("occupancy", "scwb_pu_basis", "beam_lateral_bracing", "is800_edition",
+                                        "system_x", "system_y", "imf_as_smrf") if k in cfg})
     if cfg.get("truss_connections"):        # MSME (2026-10): the knee checks (12.10.2.1 / 12.10.2.4) read the specs
         s12_cfg["truss_connections"] = cfg["truss_connections"]
     if cfg.get("peb_rules"):                                        # PEB-LEVERS: base_shear_key switch (base_checks)

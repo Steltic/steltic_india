@@ -7,11 +7,61 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "steel_engine"))
 
 import india_is800_s12 as seismic
 import india_seismic_gates as gates
+import india_units
 import sections
 
 
 EDITION = {"is800_edition": "2026", "zone": "II"}
 SECTION = "NPB400X180X57.38"
+
+
+@pytest.fixture(autouse=True)
+def metric_job_units():
+    previous = india_units.active_unit_system()
+    india_units.activate_si()
+    yield
+    if previous == "kip-in":
+        india_units.activate_kip_in()
+
+
+@pytest.mark.parametrize("moment,braced,beam_check", [("OMRF", "OCBF", "frame_member_class"),
+                                                       ("SMRF", "SCBF", "smf_beam_class")])
+def test_mixed_axes_keep_shared_column_and_exclude_pinned_collector(moment, braced, beam_check, monkeypatch):
+    import design_pipeline as design
+    nodes = {0: (0, 0, 0), 100000: (0, 0, 3000), 100: (6000, 0, 0),
+             100100: (6000, 0, 3000), 1: (0, 6000, 0), 100001: (0, 6000, 3000), 8000000: (0, 0, 1500)}
+    reg = {1: ("col", SECTION, 0, 8000000), 2: ("col", SECTION, 100, 100100),
+           3: ("col", SECTION, 1, 100001), 4: ("beam", SECTION, 100000, 100100),
+           5: ("beam", SECTION, 100000, 100001), 6: ("brace", SECTION, 1, 100000),
+           7: ("col", SECTION, 8000000, 100000)}
+    info = {"beam_rel": {4: ("none", "none"), 5: ("both", "both")},
+            "moment_nodes": {100000, 100100}}
+    assert design.braced_bay_beams(reg) == {5}
+    assert design.sfrs_beam_tags(reg, info) == {4, 5}
+    job_cfg = dict(EDITION, heights=[3000], system_x=moment, system_y=braced, steel_grade="E250B0",
+                   brace_grade="E250B0", seis={"zone": "II", "I": 1}, brace_config="X")
+    cfg = design.section12_cfg(job_cfg)
+    monkeypatch.setattr(design.ops, "nodeCoord", nodes.__getitem__)
+    roles = {tag: {"col": "lateral_col", "beam": "roof", "brace": "brace"}[v[0]] for tag, v in reg.items()}
+    tags = {"records": {}, "lateral_beams": design.sfrs_beam_tags(reg, info)}
+    model = design.section12_model_data(job_cfg, reg, dict.fromkeys(reg, 3000), roles, {}, tags, [], info)
+    model["joints"] = seismic.joints_from_model(nodes, model["members"])
+    def rows_for(code):
+        return seismic.section12_checks(moment + "+" + braced, model, dict(cfg, is800_edition=code))["checks"]
+    rows = rows_for("2026")
+    def members_for(check):
+        return {r.get("member") for r in rows if r["id"] == check}
+    assert "e4" in members_for(beam_check) and "e5" not in members_for(beam_check)
+    if moment == "SMRF":
+        assert members_for("smf_column_class") == {"e1", "e2", "e7"}
+        assert members_for("scbf_column_plastic") == {"e1", "e3", "e7"}
+        assert "e5" not in members_for("is18168_6_2_beam_bracing")
+        assert not any(r["id"] == "scbf_column_plastic" for r in rows_for("2007"))
+    assert "frame_participation" not in {r["id"] for r in rows}
+    assert all("section18_systems" not in m for m in model["members"])
+    cfg.pop("system_y")
+    open_rows = rows_for("2026")
+    assert any(r["id"] == "frame_participation" and r["member"] == "e5" and r["ok"] is None for r in open_rows)
 
 
 def test_edition_and_zone_are_preserved_in_seismic_results():

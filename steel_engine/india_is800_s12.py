@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import defaultdict
 from typing import Any, Dict, List, Optional
 
 import india_is800 as I8
@@ -923,6 +924,7 @@ def column_checks(system, model_data, cfg):
     sysn = normalize_system(system)
     out = []
     for m in _members(model_data, "column"):
+        systems = m.get("section18_systems", [sysn])
         try:
             p = _props(m)
         except KeyError as e:
@@ -933,19 +935,19 @@ def column_checks(system, model_data, cfg):
         # D-T11 (Section 12 gates, 2026-11-06): the class gates in the hinge state of each earthquake combination the
         # column carries (the Table 4 EL rows and the 12.2.3 rows, 'generally' web rows with its N); the governing
         # record is reported
-        if sysn == "SCBF":
+        if "SCBF" in systems:
             sc, bas = table2_class_by_combination(m, p, fy, model_data) if fy else ({"section_class": None}, {})
             out.append(_chk("scbf_column_plastic", sc["section_class"], "plastic", clause="IS 800:2007 12.8.4.1",
                             cite="column sections used in SCBF shall be plastic (3.7.2)", member=m["id"],
                             ok=(sc["section_class"] == "plastic") if sc["section_class"] else None, **bas))
-        if sysn == "SMF":
+        if "SMF" in systems:
             out.append(material_gate(m, clause="12.11.1", props=p, cfg=cfg, system=sysn))
             sc, bas = table2_class_by_combination(m, p, fy, model_data) if fy else ({"section_class": None}, {})
             out.append(_chk("smf_column_class", sc["section_class"], "plastic or compact",
                             clause="IS 800:2007 12.11.3.1", member=m["id"],
                             cite="beam and column sections plastic or compact (plastic at hinge locations)",
                             ok=_moment_frame_class_ok(sc["section_class"], m, design_edition(cfg) == "2026"), **bas))
-        if sysn == "SMF":
+        if "SMF" in systems:
             f1223_all = [f for f in _forces(model_data, m["id"]) if f.get("family") == "12.2.3"]
             if f1223_all and fy and m.get("L_mm"):
                 mc = I8.member_check_is800(dict(m), f1223_all, **({"cfg": cfg} if design_edition(cfg) == "2026" else {}))
@@ -1914,6 +1916,8 @@ def _additional_section18_checks(model_data, components, prior):
             role = member.get("role")
             if role not in ("beam", "column"):
                 continue
+            if "section18_systems" in member and not {"OMF", "SMF"}.intersection(member["section18_systems"]):
+                continue
             m_id = member.get("id")
             ordinary = "OMF" in components and "SMF" not in components
             if not ordinary and m_id in checked:
@@ -1946,6 +1950,110 @@ def _additional_section18_checks(model_data, components, prior):
             braced_joint = joint.get("braced_frame") if has_moment else True
             if braced_joint:
                 checks.append(_critical_bolts(connection, joint.get("id"), True))
+    return checks
+
+
+def _mixed_frame_membership(model, cfg, components):
+    """Assign the mixed lateral systems from directions, connected braces and moment-transferring joints."""
+    from india_seismic_gates import parse_systems
+    moment = set(components).intersection(("OMF", "SMF"))
+    braced = set(components).intersection(("OCBF", "SCBF", "EBF"))
+    canonical = {"steel_omrf": "OMF", "steel_smrf": "SMF", "obf": "OCBF",
+                 "sbf_concentric": "SCBF", "sbf_eccentric": "EBF"}
+    by_axis = {}
+    for axis in ("X", "Y"):
+        parsed = parse_systems(cfg.get("system_" + axis.lower()), fourth_revision=True,
+                               imf_as_smrf=bool(cfg.get("imf_as_smrf")))
+        by_axis[axis] = {canonical[p] for p in parsed if p in canonical}.intersection(components)
+    assigned = defaultdict(set)
+    braced_nodes = defaultdict(set)
+    braced_at_axis = defaultdict(set)
+    cols_at_node = defaultdict(list)
+    by_id = {m["id"]: m for m in _members(model)}
+    missing = set()
+    checks = []
+    for m in _members(model):
+        mid = m["id"]
+        axis = m.get("section18_frame_dir", m.get("frame_dir"))
+        axis_systems = by_axis.get(axis) or set()
+        if m.get("role") == "brace":
+            # The physical diagonal establishes braced participation even when its
+            # direction is absent, if the job declares only one braced system.
+            systems = axis_systems & braced or (braced if len(braced) == 1 and not axis_systems else set())
+            assigned[mid].update(systems)
+            for nd in (m.get("node_i"), m.get("node_j")):
+                if nd is not None:
+                    braced_nodes[nd].update(systems)
+                    braced_at_axis[(nd, axis)].update(systems)
+        elif m.get("role") == "beam":
+            if m.get("release_major") in ("none", "I", "J"):
+                assigned[mid].update(axis_systems & moment)
+            if m.get("braced_bay") or m.get("release_major") == "both" or not (axis_systems & moment):
+                assigned[mid].update(axis_systems & braced)
+        elif m.get("role") == "column":
+            for end in ("i", "j"):
+                nd = m.get("node_" + end)
+                if nd is not None:
+                    cols_at_node[nd].append((m, end.upper()))
+
+    moment_joints = []
+    for j in model.get("joints") or []:
+        declared = by_axis.get(j.get("frame_dir")) or set()
+        if not declared:
+            missing.add(j.get("id"))
+            missing.update(m["member_id"] for m in (j.get("beams") or []) + (j.get("columns") or []))
+            continue
+        beams = [b for b in j.get("beams") or [] if by_id.get(b["member_id"], {}).get(
+            "section18_frame_dir", j.get("frame_dir")) == j.get("frame_dir")]
+        if len(beams) != len(j.get("beams") or []):
+            missing.add(j.get("id"))
+        mf = moment & declared
+        if mf and beams:
+            moment_joints.append(dict(j, beams=beams))
+            for member in beams + (j.get("columns") or []):
+                assigned[member["member_id"]].update(mf)
+        # The shared joint can belong to a moment frame and to a braced bay.
+        if braced.intersection(declared, braced_at_axis.get((j.get("node"), j.get("frame_dir")), set())):
+            j["braced_frame"] = True
+    model["section18_moment_joints"] = moment_joints
+
+    # A single storey column may be divided by section changes or by mesh nodes.
+    # Carry participation across continuous pieces at that level, up to a release.
+    neighbours = defaultdict(set)
+    for nd, columns in cols_at_node.items():
+        for col, end in columns:
+            assigned[col["id"]].update(braced_nodes.get(nd, ()))
+        continuous = [(m["id"], m.get("section18_storey", m.get("level"))) for m, end in columns
+                      if m.get("release_end") not in ("both", end)]
+        if len(continuous) == 2:
+            (a, a_level), (b, b_level) = continuous
+            if a_level is not None and a_level == b_level:
+                neighbours[a].add(b)
+                neighbours[b].add(a)
+    visited = set()
+    for first in neighbours:
+        if first in visited:
+            continue
+        chain, stack = set(), [first]
+        while stack:
+            current = stack.pop()
+            if current not in chain:
+                chain.add(current)
+                stack.extend(neighbours[current] - chain)
+        visited.update(chain)
+        systems = set().union(*(assigned[mid] for mid in chain))
+        for mid in chain:
+            assigned[mid].update(systems)
+    for m in _members(model):
+        if m.get("role") not in ("beam", "column", "brace"):
+            continue
+        m["section18_systems"] = sorted(assigned[m["id"]])
+        if not assigned[m["id"]]:
+            missing.add(m["id"])
+    for mid in sorted(missing, key=str):
+        checks.append(_na("frame_participation", member=mid, clause="IS 800:2026 18.1.2–18.1.4",
+                          cite="System-specific detailing of lateral-force-resisting members.",
+                          reason="Resolve frame participation from the directional system, connectivity and end releases."))
     return checks
 
 
@@ -2059,6 +2167,9 @@ def section12_checks(system, model_data, cfg=None):
     has_joints = any(c in ("OMF", "SMF") for c in comps)
     sys_br = next((c for c in comps if c in ("OCBF", "SCBF")), None)
     sys_mf = next((c for c in comps if c in ("OMF", "SMF")), None)
+    if fourth and has_joints and any(c in ("OCBF", "SCBF", "EBF") for c in comps):
+        model_data["joints"] = [dict(j) for j in model_data.get("joints") or []]
+        checks += _mixed_frame_membership(model_data, cfg, comps)
     if len(comps) > 1:
         advisories.append({"clause": "IS 800:2007 12 / IS 1893 Table 9", "applies": True,
                            "note": "mixed per-direction system %s: brace rules (12.7 / 12.8) for the braced bays and "
@@ -2194,7 +2305,7 @@ def section12_checks(system, model_data, cfg=None):
         advisories.append({"note": "IS 800:2007 12.9 refers EBF to specialist literature; IS 18168:2023 cl. 11/12.3 "
                                    "applied (decision D2)."})
     if has_joints:
-        joints = model_data.get("joints") or []
+        joints = model_data.get("section18_moment_joints", model_data.get("joints")) or []
         knees = model_data.get("truss_knees") or []
         if knees and sys_mf == "OMF":
             # MSME (2026-10): knee-braced truss portals -- the truss is pinned on the column cap and the frame moment
@@ -2215,7 +2326,7 @@ def section12_checks(system, model_data, cfg=None):
         for j in joints:
             checks += smf_joint_checks(j, model_data, cfg, system=sys_mf)
         if sys_mf == "SMF" and a18["applies"]:                    # first wave item 6: IS 18168 6.2
-            checks += is18168_6_2_beam_checks(model_data, cfg)
+            checks += is18168_6_2_beam_checks(dict(model_data, joints=joints), cfg)
     # IS 18168:2023 advisories (governs over IS 800 Section 12 where applicable - lead/EOR decision)
     zone = _zone_roman(cfg.get("zone") or cfg.get("Z"))
     if a18["applies"]:
