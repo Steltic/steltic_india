@@ -15,7 +15,8 @@ cfg['connections'] = {
                    fck_MPa, anchors{n_total, n_tension, d_mm, grade, f_mm, pitch_mm, edge_mm, n_per_row},
                    Ec_MPa? (default IS 456 5000 sqrt fck), embedment{capacity_N, source, cite}? (asserted, WARN) or
                    anchors.embedment{method 'bond', tau_bd_MPa, bar 'plain'|'deformed', L_mm, source, cite} (AUD-4),
-                   fixed (bool), Hc_mm?, plate_grade?,
+                   fixed (bool), Hc_mm (clear column height between governing physical connections,
+                   required by the fourth-revision base check for a subdivided column under IS 18168 9), plate_grade?,
                    X03 stiffeners?{n_per_side | x_mm, t_mm, h_mm (at the column face), fy_MPa, weld{size_mm, fu_MPa,
                    site?} | weld_column / weld_plate {type 'fillet'|'cjp', ...}, layout 'flange_extension'|'cross',
                    n_per_side_y?, y_mm?} (IS 800 7.4.2 gusseted base; anchors.x_mm / y_mm = tension-row anchor

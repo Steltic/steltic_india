@@ -1048,6 +1048,21 @@ def _column_frame_axes(m, model_data):
     return {"z" if d == mp else "y" for d in dirs}
 
 
+def base_clear_height(declared, element_length, segmented_parent, fourth_revision):
+    """Return the section 9 height and its basis, retaining the historic 2007 fallback."""
+    if declared is None and fourth_revision and segmented_parent:
+        return None, "Physical clear height required for the subdivided column."
+    source = "Declared Hc_mm" if declared is not None else "Column element length"
+    try:
+        raw = declared if declared is not None else element_length
+        height = float(raw)
+        if not isinstance(raw, bool) and math.isfinite(height) and height > 0:
+            return height, source
+    except (TypeError, ValueError):
+        pass
+    return None, source + " must be a positive finite length in mm."
+
+
 def base_checks(system, model_data, cfg):
     """12.12 / IS 18168 9 column bases, per load case (H08):
     - every SFRS base (fixed or pinned): shear max(case, 1.2 Vd) (IS 800 12.12.2) in every case;
@@ -1090,7 +1105,9 @@ def base_checks(system, model_data, cfg):
                            [k for k in need if geo.get(k) is None]))
             continue
         geo.setdefault("col_d_mm", p["d"]); geo.setdefault("col_bf_mm", p["bf"]); geo.setdefault("col_tf_mm", p["tf"])
-        Hc = geo.pop("Hc_mm", None) or m.get("L_mm")
+        segmented_parent = b.get("analysis_column_segment_of")
+        Hc, height_basis = base_clear_height(geo.pop("Hc_mm", None), m.get("L_mm"),
+                                             segmented_parent, fourth)
         fixed = bool(b.get("fixed")) and sfrs
         axes = _column_frame_axes(m, model_data) if sfrs else None
         if not axes:
@@ -1221,8 +1238,15 @@ def base_checks(system, model_data, cfg):
         out.append(_chk("12.12_base" if sfrs else "7.4_base", r.get("dc"), 1.0, clause=cl, member=b.get("id"), cite=ct,
                         ok=r.get("ok"), dc=r.get("dc"), detail=r, governing_combo=r.get("combo"), n_cases=len(per_case),
                         per_case=per_case, not_evaluated_cases=not_eval, sfrs=sfrs, frame_axes=sorted(axes),
+                        Hc_mm=Hc, Hc_basis=height_basis, physical_column=segmented_parent,
                         base_type="embedded" if embedded else ("stiffened" if b.get("stiffeners") else "slab"),
                         found=r.get("found", True)))
+        if use18 and Hc is None:
+            reason = height_basis + " Declare Hc_mm between the governing physical connections."
+            if out[-1]["ok"] is not False:
+                out[-1].update(ok=None, found=False, reason=reason)
+            out.append(_na("is18168_base_clear_height", clause="IS 18168:2023 " + ("9.3" if fixed else "9.4"),
+                           cite="Column base capacity shear", member=b.get("id"), reason=reason))
     return out
 
 

@@ -24,6 +24,25 @@ def metric_job_units():
         india_units.activate_kip_in()
 
 
+def test_section12_base_knows_when_its_column_is_only_a_mesh_piece(monkeypatch):
+    import design_pipeline as design
+    import peb_build
+
+    nodes = {0: (0., 0., 0.), 8000000: (0., 0., 1250.), 100000: (0., 0., 5000.)}
+    reg = {1: ("col", SECTION, 0, 8000000), 2: ("col", SECTION, 8000000, 100000)}
+    pieces = {1: {"member": "portal", "f": (0., .25), "n1": 0, "n2": 8000000},
+              2: {"member": "portal", "f": (.25, 1.), "n1": 8000000, "n2": 100000}}
+    monkeypatch.setattr(design.ops, "nodeCoord", nodes.__getitem__)
+    monkeypatch.setattr(peb_build, "element", pieces.get)
+    cfg = dict(EDITION, units="N-mm", heights=[5000.], steel_grade="E250B0",
+               connections={"column_base": {"default": {"fixed": True, "B_mm": 700., "L_mm": 700.}}})
+    model = design.section12_model_data(cfg, reg, {1: 1250., 2: 3750.},
+                                        {1: "lateral_col", 2: "lateral_col"}, {}, {"records": {}}, [], {})
+    base, = model["bases"]
+    assert base["analysis_column_segment_of"] == "portal"
+    assert base["column_member_id"] == "e1"
+
+
 @pytest.mark.parametrize("moment,braced,beam_check", [("OMRF", "OCBF", "frame_member_class"),
                                                        ("SMRF", "SCBF", "smf_beam_class")])
 def test_mixed_axes_keep_shared_column_and_exclude_pinned_collector(moment, braced, beam_check, monkeypatch):

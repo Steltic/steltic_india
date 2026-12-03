@@ -29,6 +29,37 @@ def _fy(p):
     return I8.material_for_section(p, "E250 B0")["fy_MPa"]
 
 
+@pytest.mark.parametrize("fixed", [True, False])
+def test_fourth_revision_base_needs_physical_height_for_subdivided_columns(fixed):
+    cases = [{"combo": "EQ_X", "P_N": 500e3, "V_N": 5e3, "seismic": True}]
+    md = _md(fixed, cases, L_mm=1250.)
+    base = md["bases"][0]
+    base["analysis_column_segment_of"] = "portal-column"
+    cfg = {"zone": "IV", "is800_edition": "2026"}
+    row, missing = S12.base_checks("SCBF", md, cfg)
+    assert row["Hc_mm"] is None and row["ok"] is not True
+    assert missing["id"] == "is18168_base_clear_height" and missing["ok"] is None
+    assert missing["clause"].endswith("9.3" if fixed else "9.4")
+    assert row["detail"]["checks"]["12.12.2_shear_demand"]["value"] > 0
+    base["Hc_mm"] = 4000.
+    declared, = S12.base_checks("SCBF", md, cfg)
+    assert declared["Hc_mm"] == 4000. and declared["Hc_basis"] == "Declared Hc_mm"
+    assert declared["physical_column"] == "portal-column"
+    if fixed:
+        value = declared["detail"]["checks"]["is18168_9_3_shear_demand"]["value"]
+        base["Hc_mm"] = 2000.
+        half, = S12.base_checks("SCBF", md, cfg)
+        assert half["detail"]["checks"]["is18168_9_3_shear_demand"]["value"] == pytest.approx(2*value)
+    del base["Hc_mm"]
+    historic, = S12.base_checks("SCBF", md, {"zone": "IV", "is800_edition": "2007"})
+    assert historic["Hc_mm"] == 1250.
+
+
+@pytest.mark.parametrize("invalid", [0, -1, True, float("nan"), float("inf")])
+def test_invalid_explicit_clear_height_does_not_fall_back_to_element_length(invalid):
+    assert S12.base_clear_height(invalid, 9000., "column", True)[0] is None
+
+
 def test_pinned_base_min_moment_in_each_case_and_1p2vd_checked():
     cases = [{"combo": "1.5DL+1.5EQ_X", "P_N": 800e3, "M_Nmm": 0.0, "V_N": 50e3},
              {"combo": "1.5DL+1.5LL", "P_N": 1500e3, "M_Nmm": 0.0, "V_N": 10e3}]

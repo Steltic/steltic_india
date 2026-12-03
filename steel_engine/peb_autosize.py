@@ -2283,7 +2283,8 @@ def base_demands(lm, x, base_counts):
     import sections as S
     cfg = lm.cfg
     from is800_edition import design_edition
-    rule_an = design_edition(cfg) == "2007" and bool(PL.base_shear_note(cfg))
+    fourth = design_edition(cfg) == "2026"
+    rule_an = not fourth and bool(PL.base_shear_note(cfg))
     conn = cfg.get("connections") or {}
     s12 = {}
     for c in (lm.pkg.get("capacity_design") or {}).get("section12", {}).get("checks") or []:
@@ -2319,11 +2320,16 @@ def base_demands(lm, x, base_counts):
                 vmin = max([1.2 * (I8.shear_capacity(p, fy, axis=ax).get("Vd_N") or 0.0) for ax in axes] or [0.0])
             fixed = bool(spec.get("fixed")) and sfrs
             use18 = sfrs and lm.is18
-            # the Hc of the engine's base check (india_is800_s12.base_checks): the base spec's Hc_mm, else the base
-            # column element's own length L_mm.  It took the column's buckling length Lz_mm first (13 m against a
-            # 6 m base element on IN_Ex2), which halved the IS 18168 9.3 shear 2.2 Ry Mpc / Hc: under the analysis-key
-            # reading the sizer then proposed keys that failed the full run at about 5x (IN_Ex4, PEB final review).
-            Hc = float(spec.get("Hc_mm") or lm.dump[t]["member"].get("L_mm") or 0.0)
+            # Use the same height basis as the full run. A buckling length or a
+            # single fourth-revision mesh interval cannot establish connection spacing.
+            slot = slot_of[key]
+            if slot in out and out[slot] is None:
+                continue
+            Hc, _ = S12.base_clear_height(spec.get("Hc_mm"), lm.dump[t]["member"].get("L_mm"),
+                                          PB.subdivided_member_id(pe), fourth)
+            if use18 and Hc is None:
+                out[slot] = None
+                continue
             need = 0.0
             for lc in CD.base_load_cases(lm.envt[t].get("records") or {}):
                 V0 = float(lc["V_N"])
@@ -2714,6 +2720,9 @@ class Evaluator:
         for slot, need in bd.items():
             if slot not in cp or slot in hold:
                 continue
+            if need is None:
+                self.conn_cache[key] = (None, None, {"fail": slot, "reason": "Declare the column base clear height Hc_mm."})
+                return self.conn_cache[key]
             fk = (fl.get(slot) or {}).get("key")
             dims, kgk = size_key(need, cp[slot].get("fck", 30.0), margin=self.margin("conn:base"),
                                  b_max=cp[slot].get("b_max"), floor=fk)
@@ -2842,7 +2851,7 @@ class Evaluator:
         design, ckg, cinfo = self.connections(x)
         if design is None:
             viol += 1.0
-            out["why"] = out["why"] or "joint %s: nothing in the catalogue passes" % cinfo.get("fail")
+            out["why"] = out["why"] or cinfo.get("reason") or "joint %s: nothing in the catalogue passes" % cinfo.get("fail")
         mm = lm.member_mass(x)
         out.update(viol=viol, member_kg=mm, conn_kg=ckg, conn=design, conn_info=cinfo, dcs={"+".join(k): v for k, v in dcs.items()},
                    predicted=pr)
