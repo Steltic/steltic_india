@@ -1,7 +1,7 @@
 # IS 800:2007 — clause map for RAG queries
 
 The authoritative text lives in the India RAG corpus (stem `IS_800_2007`, collection
-`engineering_standards_IS800`). Query by clause id (`clause="8.2.2"`, `clause="Table 4"`); never quote
+`engineering_standards_IS800_2007`). Query by clause id (`clause="8.2.2"`, `clause="Table 4"`); never quote
 clause text from memory.
 
 | Section | Clauses you will use |

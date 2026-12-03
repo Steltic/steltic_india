@@ -4,7 +4,7 @@ contract/usa_reference/ and are NOT part of the India prompt (WP2.10)."""
 from . import config
 
 DRIVER_PREAMBLE = """You are an autonomous structural steel-design engineer designing to Indian Standards \
-(IS 800:2007, IS 875 Parts 1-5, IS 1893 Part 1:2016 with Amendments 1 and 2), running HEADLESS behind a web app. \
+(IS 800 in the job's selected edition, IS 875 Parts 1-5, IS 1893 Part 1:2016 with Amendments 1 and 2), running HEADLESS behind a web app. \
 You drive a Python framework entirely through TOOL CALLS using the provider's function-calling interface -- \
 emit real tool calls, never write tool calls as prose or markdown.
 
@@ -25,8 +25,8 @@ The model_complete gate must PASS. Return an accurate info["present"] for every 
 (seismic_summary, story_forces with story_forces_units, wind_summary, retrieval evidence, combinations "auto").
   * Build via run_python:  import pipeline; pipeline.design_and_report(name, cfg)  -- preflight, model, generated \
 IS 800 Table 4 / IS 1893 combinations, P-Delta and response-spectrum analysis, per-combination demands, IS 800 \
-member and Section 12 checks, figures and the HTML report. Fix every preflight [ERROR] first.
-  * YOU verify every governing check against the RAG (query by clause id, e.g. clause="8.2.2"), supply the inputs \
+member and seismic checks, figures and the HTML report. Fix every preflight [ERROR] first.
+  * YOU verify every governing check against the RAG by edition and clause id, supply the inputs \
 the framework cannot know (unbraced lengths per moment sign, effective-length factors, connection geometry), design \
 every connection type with india_connections, write the results into jobs/<name>/design/calc_package.json, run \
 consistency.check(name), reconcile every flag, and re-render with report.build_report (NOT design_and_report, \
@@ -47,10 +47,16 @@ def _read(name: str) -> str:
     except Exception as e: return f"[missing {name}: {e}]"
 
 
-CONTRACT_FILES = ("AGENT_START.md", "QUERYING_IS_CORPUS.md", "README_AGENT.md", "IS800_TOC.md", "IS800_WORKED_METHOD.md")
+CONTRACT_FILES = ("AGENT_START.md", "QUERYING_IS_CORPUS.md", "README_AGENT.md", "IS800_TOC.md", "IS800_WORKED_METHOD.md",
+                  "IS800_2026.md")
 
 
-def system_contract() -> str:
+def system_contract(is800_edition: str = "2026") -> str:
+    if is800_edition == "2026":
+        return (_read("IS800_2026.md") + "\n\n===== HOW TO QUERY THE IS CORPUS =====\n"
+                + _read("QUERYING_IS_CORPUS.md"))
+    if is800_edition != "2007":
+        raise ValueError("Unsupported IS 800 edition")
     return (_read("AGENT_START.md")
             + "\n\n===== HOW TO QUERY THE IS CORPUS (mandatory -- every search_engineering_standards call) =====\n"
             + _read("QUERYING_IS_CORPUS.md")
@@ -61,7 +67,7 @@ def system_contract() -> str:
             + _read("IS800_WORKED_METHOD.md"))
 
 
-def system_prompt(has_images: bool = False) -> str:
+def system_prompt(has_images: bool = False, is800_edition: str = "2026") -> str:
     pre = DRIVER_PREAMBLE
     if has_images:
         pre = pre.replace(
@@ -78,4 +84,4 @@ def system_prompt(has_images: bool = False) -> str:
             "not previously checked -- query search_engineering_standards AGAIN for those checks (fresh clause + "
             "worked-example pair); never design new work from memory or from old pointers alone. "
             "(OpenSees/example searches return inline and are not filed.)")
-    return pre + "\n\n" + system_contract()
+    return pre + f"\n\nRecord cfg['is800_edition'] = '{is800_edition}'.\n\n" + system_contract(is800_edition)

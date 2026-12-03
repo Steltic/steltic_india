@@ -29,7 +29,7 @@ The call is synchronous: you send it and the answer comes back. There is no plan
 | `collection`, `clause` | Legacy aliases of `doc` and of an exact id. Prefer `doc` + `type` + `query`. |
 
 ```
-good:  {"type": "exact_section", "doc": "IS_800_2007", "query": "8.2.2.1", "purpose": "Mcr", "context_neighbors": 1}
+good:  {"type": "exact_section", "doc": "IS_800_2026", "query": "15.2.2.1", "purpose": "Mcr", "context_neighbors": 1}
 good:  {"type": "exact_table",   "doc": "IS_1893_Part_1_2016", "query": "Table 3", "purpose": "zone factor Z"}
 good:  {"type": "fts",           "doc": "IS_1893_Part_1_2016", "query": "Guwahati", "purpose": "seismic zone"}
 bad:   {"query": "IS 800:2007 clause 8.2.2 lateral torsional buckling of laterally unsupported beams"}
@@ -45,7 +45,8 @@ Send the stem in `doc`. The collection name is what the activity log and the rep
 
 | Document | `doc` | Collection | What it governs |
 |---|---|---|---|
-| IS 800:2007 | `IS_800_2007` | `engineering_standards_IS800` | Hot-rolled members and connections, stability, Section 12 seismic |
+| IS 800:2026 | `IS_800_2026` | `engineering_standards_IS800` | Hot-rolled steel, connections and seismic clause 18 |
+| IS 800:2007 | `IS_800_2007` | `engineering_standards_IS800_2007` | Hot-rolled members and connections, stability, Section 12 seismic |
 | IS 18168:2023 | `IS_18168_2023` | `engineering_standards_IS18168` | Steel seismic design and detailing: Ry / Ru, the overstrength factor, zone restrictions |
 | IS 1893 (Part 1):2016 + Amd 1, 2 | `IS_1893_Part_1_2016` | `engineering_standards_IS1893` | Seismic loads: zone, spectrum, R, I, drift, irregularity |
 | IS 875 (Part 1):2026 | `IS_875_Part_1_2026` | `engineering_standards_IS875_P1` | Dead loads (unit weights) |
@@ -73,7 +74,7 @@ Choose in this order: **material → system → member → loading → method**,
 |---|---|---|
 | **HR Steel** | IS 800, IS 18168, IS 808 / IS 1161 / IS 2062, and IS 816 / IS 9595 / IS 4000 for connections | IS 801 / IS 811 (unless the job has CFS members) |
 | **CFS Steel** | IS 801, IS 811 (+ Amd 1) | IS 800 / IS 18168, **except** for the hot-rolled lateral frame with an allow-listed `purpose` (`lateral_frame_is800`, `serviceability_limits_table6`, …). Without one the tool refuses (C6). Never use IS 800 for a cold-formed member capacity. |
-| **NL Review** | IS 1893 (spectrum, drift, time history), IS 800 Section 12 (joint rotation, reference only), IS 18168 (Ry / Ru, capacity design), IS 2062 Table 3, IS 808 | Any foreign document |
+| **NL Review** | IS 1893 (spectrum, drift, time history), IS 800 seismic provisions (2026 clause 18 or 2007 section 12) (joint rotation, reference only), IS 18168 (Ry / Ru, capacity design), IS 2062 Table 3, IS 808 | Any foreign document |
 | **All** | Loads, every job: IS 875 Parts 1–5 and IS 1893. Write each value into `cfg["load_plan"]` with its hit file and quote. | Any foreign standard: there is no foreign design basis (D3) |
 
 ---
@@ -83,6 +84,8 @@ Choose in this order: **material → system → member → loading → method**,
 These were checked against the corpus.
 
 ```
+IS_800_2026          section 14.1.2.1 · 15.2.2 · 15.2.2.1 · 16.3.2.2 · 18.7.3.3 · Annex G
+                     table Table 2 · Table 7 · Table 8(A)…8(E) · Table 9(A)…9(E) · Table 10 · Table 13 · Table 14
 IS_800_2007          section 8.2.2 · 8.2.2.1 · 7.1.2.1 · 9.3.2.2 · 12.8 · annex E-1.1
                      table Table 2 · Table 4 · Table 5 · Table 6 · Table 8(a) · Table 9(a)…9(d) · Table 13(a) · Table 13(b)
 IS_1893_Part_1_2016  section 6.4.2 · 7.2.4 · 7.6.2 · 7.8.2 · 7.11.1.1 · 7.11.3
@@ -109,14 +112,15 @@ towns                fts with the town name alone, in IS_1893_Part_1_2016 (Annex
 
 These are real. A "better" guessed id is always wrong.
 
-- **IS 800 Tables 9, 13 and 8 are printed as sub-tables:**
+- **2026 table identifiers.** Tables 8 and 9 each have parts A through E. Table 13 gives the beam imperfection parameter and Table 14 gives moment-gradient parameters. Check the source page for the load diagram.
+- **IS 800:2007 only** uses the following sub-tables:
   - Table 9(a) / 9(b) / 9(c) / 9(d) give fcd for buckling classes a, b, c and d;
   - Table 13(a) / 13(b) give fbd for αLT = 0.21 / 0.49;
   - Table 8(a) / 8(b) give χ.
 
   Ask for the sub-table you need. Asking for "Table 9" gets the first part only.
 - **IS 800 Table 4 vs Table 5.** Table 4 is the partial safety factors for **loads** (γf, the load combinations). Table 5 is the partial safety factors for **materials** (γm0, γm1). Table 6 is the deflection limits.
-- **IS 800 has almost no numbered equations.** `exact_equation` finds nothing. Ask for the clause (`exact_section 8.2.2.1`) with `context_neighbors: 1`.
+- **IS 800 has almost no numbered equations.** `exact_equation` finds nothing. Ask for the matching clause (`exact_section 15.2.2.1` in 2026) with `context_neighbors: 1`.
 - **IS 1893 (Part 1):2016 is amended.** Table 8 (I) and Table 9 (R) are printed "as amended by Amd 2, Nov 2020". Cite the amendment with the value. Table 10 is the percentage of imposed load in the seismic weight, not R.
 - **Towns:**
   - Zone Z comes from IS 1893 Annex E and basic wind speed Vb from IS 875 (Part 3) Annex A. Send `fts` with the town name alone to **that** document; the same town name sent to IS 800 is answered "not listed".
@@ -188,10 +192,10 @@ If step 5 answers, the result says which document answered (`also_found_in`, or 
 ## 8. One wave, as calls
 
 ```json
-{"type": "exact_section", "doc": "IS_800_2007",         "query": "8.2.2",      "purpose": "LTB procedure", "context_neighbors": 1}
-{"type": "exact_section", "doc": "IS_800_2007",         "query": "8.2.2.1",    "purpose": "Mcr expression and variables", "context_neighbors": 1}
-{"type": "exact_table",   "doc": "IS_800_2007",         "query": "Table 13(a)", "purpose": "fbd, alpha_LT = 0.21"}
-{"type": "exact_table",   "doc": "IS_800_2007",         "query": "Table 2",    "purpose": "section classification limits"}
+{"type": "exact_section", "doc": "IS_800_2026",         "query": "15.2.2",      "purpose": "LTB procedure", "context_neighbors": 1}
+{"type": "exact_section", "doc": "IS_800_2026",         "query": "15.2.2.1",    "purpose": "Mcr expression and variables", "context_neighbors": 1}
+{"type": "exact_table",   "doc": "IS_800_2026",         "query": "Table 13", "purpose": "beam LTB imperfection parameter"}
+{"type": "exact_table",   "doc": "IS_800_2026",         "query": "Table 2",    "purpose": "section classification limits"}
 {"type": "exact_table",   "doc": "IS_1893_Part_1_2016", "query": "Table 9",    "purpose": "R for the system (as amended)"}
 {"type": "fts",           "doc": "IS_1893_Part_1_2016", "query": "Kolkata",    "purpose": "zone (Annex E)"}
 {"type": "exact_table",   "doc": "IS_808_2021",         "query": "HB 300",     "purpose": "section properties"}
@@ -206,7 +210,7 @@ If step 5 answers, the result says which document answered (`also_found_in`, or 
   - IS 2062 `Table 3`;
   - IS 18168 `Table 1`;
   - IS 1893 `Table 3` / `Table 8` / `6.4.2` / `7.2.4`;
-  - IS 800 Section 12 by system.
+  - IS 800 seismic provisions (2026 clause 18 or 2007 section 12) by system.
 - **The row comes from the building.**
 - **The transcriber only copies.** Whether it is the hub's model or an agent writing `collect_answers.json` from `collect_request.md`, it copies each value with a verbatim quote from the passages it was given. It must not search, and it must not use a value that is not in those passages.
 

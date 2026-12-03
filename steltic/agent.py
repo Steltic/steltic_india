@@ -11,6 +11,7 @@ A MOCK model (model == "MOCK") runs a short scripted sequence that exercises the
 import json, os, time, hashlib
 import httpx
 from . import config, contract
+from .india_collections import IS800_REF
 from .sandbox import is_blocked
 
 
@@ -69,11 +70,11 @@ TOOL_SPECS = [
     _spec("search_engineering_standards",
           "Retrieve a provision from the India (IS/BIS) standards corpus UNDER THE RETRIEVAL POLICY "
           "(contract/QUERYING_IS_CORPUS.md): one document per call, an EXACT id when you know the provision "
-          "(type=exact_section|exact_table and query=the id ALONE, e.g. 8.2.2, 7.1.2.1, Table 4, Table 9(c), HB 300), "
+          "(type=exact_section|exact_table and query=the id alone, e.g. 15.2.2, 14.1.2.1, Table 4, Table 9(C), HB 300), "
           "and a full-text query (type=fts) only to NAVIGATE to an id -- in the standard's own printed words, one "
-          "idea, no sentences. Good: {type:'exact_section', doc:'IS_800_2007', query:'8.2.2'}. "
-          "Bad: {query:'IS 800 clause 8.2.2 lateral torsional buckling of unrestrained beams'}. "
-          "Documents: IS_800_2007 (primary: members, connections, Section 12), IS_18168_2023 (seismic detailing, "
+          "idea. Example: {type:'exact_section', doc:'IS_800_2026', query:'15.2.2'}. "
+          "Match the document and clause to the project's edition. "
+          "Documents: IS_800_2026 (members, connections, seismic clause 18), IS_800_2007 (legacy projects), IS_18168_2023 (seismic detailing, "
           "Ry/Ru, Omega), IS_808_2021 / IS_1161_2014 (section properties: exact_table with the designation), "
           "IS_2062_Part_1_2025 (fy/fu, Table 3), IS_816_1969 / IS_9595_1996 / IS_4000_1992 (welds, HSFG bolts). "
           "LOAD documents (MANDATORY every job before pipeline): IS_875_Part_1_2026 .. IS_875_Part_5_1987 and "
@@ -83,7 +84,7 @@ TOOL_SPECS = [
           {"query": {"type": "string", "description": "for exact types: the id only. For fts: printed spec terminology, one idea (or a town name)."},
            "type": {"type": "string", "enum": ["exact_section", "exact_equation", "exact_table", "fts"],
                     "description": "exact_section (8.2.2, 7.1.2.1, E-1.1) / exact_table (Table 4, Table 9(c), Fig. 1, HB 300) / fts (navigation only). IS 800 prints few equation numbers: ask for the clause with exact_section."},
-           "doc": {"type": "string", "description": "canonical document stem: IS_800_2007, IS_18168_2023, IS_808_2021, IS_1161_2014, IS_2062_Part_1_2025, IS_816_1969, IS_9595_1996, IS_4000_1992, IS_875_Part_1_2026 .. IS_875_Part_5_1987, IS_1893_Part_1_2016. One per call."},
+           "doc": {"type": "string", "description": "canonical document stem: IS_800_2026, IS_800_2007, IS_18168_2023, IS_808_2021, IS_1161_2014, IS_2062_Part_1_2025, IS_816_1969, IS_9595_1996, IS_4000_1992, IS_875_Part_1_2026 .. IS_875_Part_5_1987, IS_1893_Part_1_2016. One per call."},
            "purpose": {"type": "string", "description": "why you need it, a few words (goes in the provenance)"},
            "want_commentary": {"type": "boolean", "description": "default false. BIS documents carry no separate commentary; a foreword or note never supplies a design value."},
            "context_neighbors": {"type": "integer", "description": "0-2: 1 when an expression needs its surrounding 'where:' list"},
@@ -572,6 +573,26 @@ def _save_conv(path, messages):
         pass
 
 
+def _job_edition(job_dir, brief, resume):
+    basis = job_dir / "is800_basis.json"
+    if resume:
+        for path in (basis, job_dir / "design" / "calc_package.json"):
+            if path.is_file():
+                meta = json.loads(path.read_text(encoding="utf-8"))
+                edition = str(meta.get("is800_edition", "2007"))
+                if edition not in ("2007", "2026"):
+                    raise ValueError(f"Unsupported IS 800 edition in {path.name}")
+                return edition
+        return "2007"
+    years = {m[1] for m in IS800_REF.finditer(brief or "") if m[1]}
+    if years - {"2007", "2026"}:
+        raise ValueError("Supported editions are IS 800:2007 and IS 800:2026")
+    edition = "2007" if years == {"2007"} else "2026"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    basis.write_text(json.dumps({"is800_edition": edition}) + "\n", encoding="utf-8")
+    return edition
+
+
 def run_design(ws, executor, base_url, api_key, model, building, brief, max_tok=32000, reasoning="high", provider="", resume=False, images=None, cancel=None):
     if model == "MOCK":
         yield from _mock_design(ws, executor, building, brief)
@@ -579,6 +600,7 @@ def run_design(ws, executor, base_url, api_key, model, building, brief, max_tok=
     rparam = _reasoning_param(reasoning, base_url)
     cache_on = any(x in (model or "").lower() for x in ("claude", "anthropic"))   # Anthropic prompt caching via OpenRouter
     ws.building = building
+    ws.is800_edition = _job_edition(ws.jobs / building, brief, resume)
     if resume and brief:                       # re-design (Continue WITH a new instruction) -> keep the prior report
         _archive_report(ws, building)
     conv_path = ws.jobs / building / "conversation.json"
@@ -602,7 +624,7 @@ def run_design(ws, executor, base_url, api_key, model, building, brief, max_tok=
         except Exception:
             messages = None
     if messages is None:
-        system = contract.system_prompt(has_images=bool(images))
+        system = contract.system_prompt(has_images=bool(images), is800_edition=ws.is800_edition)
         sys_content = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}] if cache_on else system
         head = _resume_preamble(ws, building) if resume else ""
         user = head + f"BUILDING NAME: {building}\n\nDESIGN BRIEF:\n{brief}\n\nDesign this building now."

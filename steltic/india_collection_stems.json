@@ -1,8 +1,8 @@
 {
   "corpus": "resolved at run time: $INDIA_CORPUS_ROOT (your IS corpus, built in the Steltic hub), see india_collections.india_corpus_root()",
   "collection_to_stem": {
-    "IS800": "IS_800_2007",
-    "IS_800": "IS_800_2007",
+    "IS800": "IS_800_2026",
+    "IS_800": "IS_800_2026",
     "IS808": "IS_808_2021",
     "IS_808": "IS_808_2021",
     "IS816": "IS_816_1969",
@@ -35,8 +35,8 @@
     "IS_1893": "IS_1893_Part_1_2016",
     "IS1893_P1": "IS_1893_Part_1_2016",
     "IS1893_PART1": "IS_1893_Part_1_2016",
-    "engineering_standards_IS800": "IS_800_2007",
-    "engineering_standards_IS_800": "IS_800_2007",
+    "engineering_standards_IS800": "IS_800_2026",
+    "engineering_standards_IS_800": "IS_800_2026",
     "engineering_standards_IS808": "IS_808_2021",
     "engineering_standards_IS_808": "IS_808_2021",
     "engineering_standards_IS816": "IS_816_1969",
@@ -68,10 +68,18 @@
     "engineering_standards_IS1893": "IS_1893_Part_1_2016",
     "engineering_standards_IS_1893": "IS_1893_Part_1_2016",
     "engineering_standards_IS1893_P1": "IS_1893_Part_1_2016",
-    "engineering_standards_IS1893_PART1": "IS_1893_Part_1_2016"
+    "engineering_standards_IS1893_PART1": "IS_1893_Part_1_2016",
+    "IS800_2007": "IS_800_2007",
+    "IS800_2026": "IS_800_2026",
+    "IS_800_2007": "IS_800_2007",
+    "IS_800_2026": "IS_800_2026",
+    "engineering_standards_IS800_2007": "IS_800_2007",
+    "engineering_standards_IS800_2026": "IS_800_2026",
+    "engineering_standards_IS_800_2007": "IS_800_2007",
+    "engineering_standards_IS_800_2026": "IS_800_2026"
   },
   "stem_to_collection": {
-    "IS_800_2007": "engineering_standards_IS800",
+    "IS_800_2007": "engineering_standards_IS800_2007",
     "IS_808_2021": "engineering_standards_IS808",
     "IS_816_1969": "engineering_standards_IS816",
     "IS_9595_1996": "engineering_standards_IS9595",
@@ -83,7 +91,8 @@
     "IS_875_Part_3_2015": "engineering_standards_IS875_P3",
     "IS_875_Part_4_1987": "engineering_standards_IS875_P4",
     "IS_875_Part_5_1987": "engineering_standards_IS875_P5",
-    "IS_1893_Part_1_2016": "engineering_standards_IS1893"
+    "IS_1893_Part_1_2016": "engineering_standards_IS1893",
+    "IS_800_2026": "engineering_standards_IS800"
   },
   "load_collections": [
     "engineering_standards_IS875_P1",

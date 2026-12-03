@@ -9,6 +9,7 @@ Path model (matches the steel contract): the session's jobs/ dir is the sandbox'
 """
 import json, os, re, time, hashlib, datetime, pathlib, urllib.request, urllib.error
 from . import config
+from .india_collections import IS800_REF, is800_selector
 
 
 def _clean_name(s: str) -> str:
@@ -16,6 +17,8 @@ def _clean_name(s: str) -> str:
 
 
 class JobWorkspace:
+    is800_edition = "2026"
+
     def __init__(self, jobs_dir: pathlib.Path):
         self.jobs = pathlib.Path(jobs_dir).resolve()
         self.jobs.mkdir(parents=True, exist_ok=True)
@@ -183,7 +186,8 @@ class JobWorkspace:
     POLICY_TYPES = ("exact_section", "exact_equation", "exact_table", "id", "fts", "keyword")
     _TABLE_ID_RE = re.compile(r"\bTable\s+\d+[A-Za-z]?(?:\s*\([a-z]\))?", re.I)
     DOC_COLLECTIONS = {              # canonical doc stem -> the collection tag the report counts by
-        "IS_800_2007": "engineering_standards_IS800", "IS800": "engineering_standards_IS800",
+        "IS_800_2026": "engineering_standards_IS800", "IS800": "engineering_standards_IS800",
+        "IS_800_2007": "engineering_standards_IS800_2007",
         "IS_18168_2023": "engineering_standards_IS18168", "IS18168": "engineering_standards_IS18168",
         "IS_808_2021": "engineering_standards_IS808", "IS808": "engineering_standards_IS808",
         "IS_1161_2014": "engineering_standards_IS1161", "IS1161": "engineering_standards_IS1161",
@@ -274,7 +278,20 @@ class JobWorkspace:
         it says WHICH of the three kinds of nothing it is (see `_not_found`). A transport failure is
         never a rung: an unreachable RAG still HALTs the run exactly as before, because grounding was
         promised and degrading quietly to memory mid-design is the failure we are preventing."""
-        if doc and str(doc).strip():                  # the policy names ONE document by its canonical stem
+        selected = is800_selector(doc or collection)
+        if selected:
+            years = {m[1] for m in IS800_REF.finditer(query) if m[1]}
+            if selected[1]:
+                years.add(selected[1])
+            if len(years) > 1:
+                return {"results": [], "found": False, "note": "Conflicting IS 800 editions in this query"}
+            year = next(iter(years), self.is800_edition)
+            if year not in ("2007", "2026"):
+                return {"results": [], "found": False, "document_not_in_corpus": True,
+                        "note": f"IS 800:{year} is outside the supported editions"}
+            collection = self.DOC_COLLECTIONS["IS_800_" + year]
+            query = IS800_REF.sub("", query).strip() or query
+        elif doc and str(doc).strip():                  # the policy names ONE document by its canonical stem
             d = str(doc).strip()
             collection = self.DOC_COLLECTIONS.get(d.upper(), self.DOC_COLLECTIONS.get(d, collection if d.lower().startswith("engineering_standards") else f"engineering_standards_{d}"))
         qtype = (type or "").strip().lower()
@@ -545,7 +562,7 @@ class JobWorkspace:
         # equivalent widening is the group name without its sub-collection.
         low = (collection or "").lower()
         wide = "" if spec else ("opensees" if "opensees" in low else ("examples" if "example" in low else None))
-        if wide is not None and not best:
+        if wide is not None and not best and not selected:
             out, halt = attempt("rung5 any-document", query, wide, "", "")
             if halt:
                 return dict(RAG_HALT)
@@ -595,7 +612,14 @@ class JobWorkspace:
                 req = urllib.request.Request(config.RAG_API_URL, data=body, headers=hdrs)
                 with urllib.request.urlopen(req, timeout=60) as r:
                     data = json.loads(r.read())
-                return (data if isinstance(data, dict) else {"results": data}), None
+                result = data if isinstance(data, dict) else {"results": data}
+                if stem in ("IS_800_2007", "IS_800_2026") and result.get("results"):
+                    # Older servers may ignore the edition filter; require a dated source on each hit.
+                    result["results"] = [hit for hit in result["results"] if isinstance(hit, dict)
+                        and stem in (hit.get("doc"), hit.get("stem"), hit.get("source"))]
+                    if not result["results"]:
+                        result.update(found=False, matched="", note=f"The server returned no verifiable hits from {stem}")
+                return result, None
             except Exception as e:
                 last_err = e
         return None, last_err
@@ -1006,7 +1030,8 @@ class JobWorkspace:
             if isinstance(h, dict):
                 body = (h.get("text") or h.get("content") or h.get("chunk") or h.get("page_content")
                         or h.get("snippet") or "")
-                meta = "  ".join(f"{k}={h[k]}" for k in ("score", "source", "title", "section", "page", "id")
+                meta = "  ".join(f"{k}={h[k]}" for k in ("score", "source", "edition", "title", "section", "page",
+                                                         "pdf_page", "pdf_page_end", "printed_label", "source_pdf", "id")
                                  if k in h and not isinstance(h[k], (dict, list)))
                 if not body:
                     body = json.dumps(h, ensure_ascii=False)

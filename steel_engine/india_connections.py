@@ -13,6 +13,8 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, Optional
 
+from is800_edition import design_edition
+
 GAMMA_M0 = 1.10
 GAMMA_M1 = 1.25
 GAMMA_MB = 1.25            # Table 5 bolts, bearing type (shop and field)
@@ -1074,7 +1076,8 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
                       sfrs_fixed_base=False, col_Zp_mm3=None, col_fy_MPa=None, col_Vd_N=None, shear_key_N=None,
                       shear_key=None, shear_key_source=None, shear_key_cite=None, friction_mu=0.45, weld_length_mm=None, col_perimeter_mm=None, embedment=None,
                       sfrs_moment_factor=1.2, Ec_source=None, col_A_mm2=None, stiffeners=None,
-                      stiffener_axis="z", plate_grade=None, job_steel_grade=None, breakout_delegation=None):
+                      stiffener_axis="z", plate_grade=None, job_steel_grade=None, breakout_delegation=None,
+                      is800_edition="2007", pedestal_area_mm2=None, grout_fck_MPa=None, transfers_earthquake=False):
     """Column base per IS 800 7.4 (P + M + V) - a CHECK of declared geometry; it never sizes from demand.
 
     Axis: moment about the axis perpendicular to L (L = plate dimension along the moment, B across).
@@ -1104,7 +1107,35 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
       stiffeners.grade, else job_steel_grade / inferred); a declared fy above the table value is reduced and recorded.
     """
     checks = {}
-    cite_b = "IS 800:2007 7.4.1 (linear bearing, 0.6 fck)"
+    current = design_edition({"is800_edition": is800_edition}) == "2026"
+    bearing_clause = "IS 800:2026 14.4.1" if current else "IS 800:2007 7.4.1"
+    cite_b = bearing_clause + " (linear bearing, 0.6 fck)"
+    fb = 0.6 * float(fck_MPa)
+    if current:
+        # The full footprint for A2 conservatively forgoes any reduction to an
+        # effective contact area. Omitting A1 takes no pedestal-area enhancement.
+        area = float(B_mm) * float(L_mm)
+        pedestal = area if pedestal_area_mm2 is None else float(pedestal_area_mm2)
+        strengths = [float(fck_MPa)]
+        if grout_fck_MPa is not None:
+            strengths.append(float(grout_fck_MPa))
+        if not all(math.isfinite(x) and x > 0 for x in [float(B_mm), float(L_mm), pedestal, *strengths]) or pedestal < area:
+            raise ValueError("2026 base bearing requires positive strengths and a pedestal supporting the full plate footprint")
+        support_strength = min(strengths)
+        fb = min(0.3 * math.sqrt(pedestal / area), 0.9) * support_strength
+        cite_b = f"{bearing_clause}, full plate A2={area:g} mm², A1={pedestal:g} mm², controlling fck={support_strength:g} MPa"
+        if not isinstance(transfers_earthquake, bool):
+            raise ValueError("transfers_earthquake must be a boolean")
+        minimum = 6 if (transfers_earthquake or sfrs_fixed_base) and not stiffeners else 4
+        n_total = (anchors or {}).get("n_total")
+        if n_total is not None and (isinstance(n_total, bool) or not isinstance(n_total, (int, float)) or
+                                    not math.isfinite(n_total) or n_total != int(n_total) or n_total < 0):
+            raise ValueError("anchors.n_total must be a nonnegative integer")
+        checks["minimum_anchor_count"] = {
+            "value": n_total, "limit": minimum, "ok": n_total >= minimum if n_total is not None else None,
+            "dc": None, "gate": True, "clause": "IS 800:2026 14.4.3", "cite": "minimum number of foundation anchors",
+            "source": "steel_engine/india_connections.py",
+        }
     fy_plate_MPa, _pfy = plate_fy_is2062(fy_plate_MPa, t_plate_mm, plate_grade, job_grade=job_steel_grade,
                                          what="base plate")
     _sfy = None
@@ -1148,7 +1179,6 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
         else:
             checks["12.12.2_shear_demand"] = _check(None, None, clause="IS 800:2007 12.12.2", cite="1.2 Vd column",
                                                     ok=None, reason="column Vd missing")
-    fb = 0.6 * float(fck_MPa)
     P = float(P_N)
     e = M_dem / P if P > 0 else None                       # None (not inf) under net uplift: JSON-safe
     T_anchor = 0.0
@@ -1158,10 +1188,13 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
         Anb, _ = bolt_areas(a["d_mm"], a.get("Anb_mm2"), None)
         As_t = a["n_tension"] * Anb if Anb else None
     bearing = {"e_mm": e, "L_over_6_mm": L_mm / 6.0}
+    if current:
+        bearing.update(A1_mm2=pedestal, A2_mm2=area, fck_MPa=support_strength, limit_MPa=fb,
+                       pedestal_area_enhancement=pedestal_area_mm2 is not None, clause=bearing_clause)
     if P > 0 and e <= L_mm / 6.0:
         fmax = P / (B_mm * L_mm) + 6 * M_dem / (B_mm * L_mm ** 2)
         bearing.update(method="trapezoidal: eccentricity within the middle third (e_mm vs L_over_6_mm above)", fp_max_MPa=fmax, Y_mm=L_mm)
-        checks["bearing"] = _check(fmax, fb, clause="IS 800:2007 7.4.1", cite=cite_b)
+        checks["bearing"] = _check(fmax, fb, clause=bearing_clause, cite=cite_b)
     elif P > 0:
         if not modular_ratio and not Ec_MPa:
             Ec_MPa, Ec_source = ec_is456(fck_MPa), IS456_EC_CITE
@@ -1169,7 +1202,7 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
         bearing.update(Ec_MPa=Ec_MPa, Ec_source=Ec_source or ("EOR" if (Ec_MPa or modular_ratio) else None))
         if not (n and As_t and a.get("f_mm") is not None):
             bearing.update(method="e > L/6 needs anchors (n_tension, d, f_mm) and Ec/modular ratio (EOR input)")
-            checks["bearing"] = _check(None, fb, clause="IS 800:2007 7.4.1", cite=cite_b, ok=None,
+            checks["bearing"] = _check(None, fb, clause=bearing_clause, cite=cite_b, ok=None,
                                        reason="elastic compatibility inputs missing")
             checks["anchor_tension_demand"] = _check(None, None, clause="IS 800:2007 7.4.1 / 12.12.1",
                                                      cite="anchor tension by equilibrium", ok=None,
@@ -1177,13 +1210,13 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
         else:
             sol = _bearing_linear(P, M_dem, B_mm, L_mm, float(a["f_mm"]), As_t, n)
             if sol is None:
-                checks["bearing"] = _check(None, fb, clause="IS 800:2007 7.4.1", cite=cite_b, ok=None,
+                checks["bearing"] = _check(None, fb, clause=bearing_clause, cite=cite_b, ok=None,
                                            reason="no bearing solution")
             else:
                 bearing.update(method="linear bearing with anchor tension (elastic compatibility)", **sol,
                                modular_ratio=n)
                 T_anchor = sol["T_N"]
-                checks["bearing"] = _check(sol["fp_max_MPa"], fb, clause="IS 800:2007 7.4.1", cite=cite_b)
+                checks["bearing"] = _check(sol["fp_max_MPa"], fb, clause=bearing_clause, cite=cite_b)
     else:
         # H08 (HR-E-11): net uplift / zero axial -> anchor and bearing equilibrium (was |P| + 2M/L on n_tension)
         if not modular_ratio and not Ec_MPa:
@@ -1204,7 +1237,7 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
             bearing.update(sol, modular_ratio=n, Ec_MPa=Ec_MPa, Ec_source=Ec_source)
             T_anchor = sol["T_N"]
             if sol["C_N"] > 0:
-                checks["bearing"] = _check(sol["fp_max_MPa"], fb, clause="IS 800:2007 7.4.1", cite=cite_b)
+                checks["bearing"] = _check(sol["fp_max_MPa"], fb, clause=bearing_clause, cite=cite_b)
     # anchors
     if a.get("d_mm") and a.get("n_total"):
         one = bolt_capacity_is800(a["d_mm"], a.get("grade", "4.6"), nn=1, ns=0, e_mm=None, p_mm=None,
@@ -1265,15 +1298,16 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
         checks["shear_key"] = shear_key_check(max(V_dem - friction_mu * max(P, 0.0), 0.0), shear_key,
                                               job_steel_grade=job_steel_grade)
     # plate thickness
-    a_proj = (L_mm - 0.95 * col_d_mm) / 2.0
-    b_proj = (B_mm - 0.8 * col_bf_mm) / 2.0
+    depth = col_d_mm if current else 0.95 * col_d_mm
+    width = col_bf_mm if current else 0.8 * col_bf_mm
+    a_proj = (L_mm - depth) / 2.0
+    b_proj = (B_mm - width) / 2.0
     if a_proj < 0.0 or b_proj < 0.0:
         # third wave (2026-10-30): a plate inside the column outline is a geometric failure, not a crash (the
         # compression-side cantilever below divided by a zero bearing length)
         checks["geometry_plate_outline"] = _geom_gate(
-            round(max(0.95 * col_d_mm - L_mm, 0.8 * col_bf_mm - B_mm), 1), 0.0, clause="geometric feasibility",
-            cite="the base plate must extend beyond the column outline (0.95 d along L, 0.8 bf along B: the IS 800 "
-                 "7.4.3.1 projections)")
+            round(max(depth - L_mm, width - B_mm), 1), 0.0, clause="geometric feasibility",
+            cite="base plate projection beyond the column outline used for the selected edition")
     big, small = max(a_proj, b_proj), min(a_proj, b_proj)
     if P > 0 and e <= L_mm / 6.0 and M_dem == 0:
         w = P / (B_mm * L_mm)
@@ -1281,6 +1315,9 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
                                           t_prov_mm=t_plate_mm)
         checks["plate_thickness_7_4_3_1"] = th["check"]
         checks["plate_thickness_7_4_3_1"]["t_req_mm"] = th["t_required_mm"]
+        if current:
+            th["check"].update(clause="IS 800:2026 14.4.3.1",
+                               cite="uniform bearing over the full rectangular slab base; projections from the column rectangle")
     else:
         fp = bearing.get("fp_max_MPa")
         Mcomp = None
@@ -1358,6 +1395,9 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
         out["stiffened"] = {k: v for k, v in stiff.items() if k != "checks"}
         if stiff.get("applied"):
             out["clause"] = "IS 800:2007 7.4 (7.4.2 gusseted base), 10.3, 10.5.7, 12.12"
+    if current:
+        out["is800_edition"] = "2026"
+        out["clause"] = "IS 800:2026 14.4.1 and 14.4.3; see individual rows for the basis of ancillary checks"
     return out
 
 
@@ -1446,18 +1486,18 @@ def base_plate_design_biaxial(*, P_N, Mz_Nmm=0.0, My_Nmm=0.0, V_N=0.0, B_mm, L_m
                 out["checks"]["anchor_combined_biaxial_10_3_6"] = _check(
                     (V_one / Vdsb) ** 2 + (T_corner / Tdb) ** 2, 1.0, clause="IS 800:2007 10.3.6",
                     cite=cite + "; (V/Vdb)^2 + (T/Tdb)^2 <= 1")
-            fb = 0.6 * float(kw["fck_MPa"])
+            fb = rz["bearing"].get("limit_MPa", 0.6 * float(kw["fck_MPa"]))
+            bearing_clause = rz["bearing"].get("clause", "IS 800:2007 7.4.1")
             if in_kern:
                 fmax = P / (B_mm * L_mm) + 6.0 * Mz / (B_mm * L_mm ** 2) + 6.0 * My / (L_mm * B_mm ** 2)
-                out["checks"]["bearing_biaxial"] = _check(fmax, fb, clause="IS 800:2007 7.4.1",
-                                                          cite="corner bearing P/A + 6Mz/(B L^2) + 6My/(L B^2) <= 0.6 fck "
-                                                               "(resultant within the kern)")
+                out["checks"]["bearing_biaxial"] = _check(fmax, fb, clause=bearing_clause,
+                                                          cite="corner bearing P/A + 6Mz/(B L^2) + 6My/(L B^2), full contact")
             else:
                 fz = (rz.get("bearing") or {}).get("fp_max_MPa")
                 fyp = (ry.get("bearing") or {}).get("fp_max_MPa")
                 if fz is not None and fyp is not None:
                     fmax = fz + fyp - max(P, 0.0) / (B_mm * L_mm)
-                    out["checks"]["bearing_biaxial"] = _check(fmax, fb, clause="IS 800:2007 7.4.1",
+                    out["checks"]["bearing_biaxial"] = _check(fmax, fb, clause=bearing_clause,
                                                               cite="corner bearing approximated as fp_z + fp_y - P/A "
                                                                    "(superposition of the two uniaxial solutions)")
             emb = anchorage_embedment_capacity(kw.get("embedment") or a.get("embedment"), a.get("d_mm"),
@@ -1473,6 +1513,16 @@ def base_plate_design_biaxial(*, P_N, Mz_Nmm=0.0, My_Nmm=0.0, V_N=0.0, B_mm, L_m
                                                               cite="concrete breakout/pull-out", ok=None, embedment=emb,
                                                               reason=(emb or {}).get("reason") or
                                                               "found:false - EOR anchorage basis not supplied")
+    if rz.get("is800_edition") == "2026":
+        out["is800_edition"] = "2026"
+        pressure = P_N / (B_mm * L_mm)
+        delta = 6 * Mz / (B_mm * L_mm ** 2) + 6 * My / (L_mm * B_mm ** 2)
+        if pressure >= delta:
+            out["checks"]["bearing_biaxial"] = _check(pressure + delta, rz["bearing"]["limit_MPa"],
+                clause="IS 800:2026 14.4.1", cite="sum of axial and biaxial bending pressures at the most compressed corner")
+        else:
+            out["checks"]["biaxial_contact_review"] = _check(None, None, clause="IS 800:2026 14.4.1, 14.4.3.2",
+                cite="partial contact under biaxial bending", reason="a compatible biaxial contact and anchor solution is required")
     if note:
         out["note"] = note
     oks = [c.get("ok") for c in out["checks"].values() if isinstance(c, dict)]

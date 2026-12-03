@@ -101,7 +101,8 @@ def test_legacy_kip_in_opt_in():
 
 
 def test_collection_stem_map():
-    assert IC.stem_for_collection("engineering_standards_IS800") == "IS_800_2007"
+    assert IC.stem_for_collection("engineering_standards_IS800") == "IS_800_2026"
+    assert IC.stem_for_collection("engineering_standards_IS800_2007") == "IS_800_2007"
     assert IC.stem_for_collection("engineering_standards_IS808") == "IS_808_2021"
     assert IC.stem_for_collection("IS875_P3") == "IS_875_Part_3_2015"
     assert IC.stem_for_collection("engineering_standards_IS1893") == "IS_1893_Part_1_2016"
