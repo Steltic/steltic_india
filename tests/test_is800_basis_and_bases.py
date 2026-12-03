@@ -11,6 +11,7 @@ from steltic import agent, config
 from steltic.india_collections import stem_for_collection
 from steltic.job_tools import JobWorkspace
 from india_connections import base_plate_design_biaxial
+from is800_edition import apply_job_edition
 
 
 def test_new_and_resumed_design_basis(tmp_path):
@@ -34,6 +35,22 @@ def test_unverified_edition_is_rejected_on_the_wire(tmp_path, monkeypatch):
         result, error = ws._rag_post("15.2.2", "engineering_standards_IS800")
         assert error is None and not result["found"] and result["results"] == []
         assert json.loads(opened.call_args.args[0].data)["stem"] == "IS_800_2026"
+
+
+def test_governing_edition_is_consistent_across_job_units(tmp_path):
+    job = tmp_path / "complex"
+    unit = job / "units" / "A"
+    unit.mkdir(parents=True)
+    agent._job_edition(job, "Design the buildings to IS 800:2026", False)
+    assert apply_job_edition({}, unit) == "2026"
+    assert apply_job_edition({"is800_edition": "2007"}, unit) == "2007"
+    agent._job_edition(unit, "Use IS 800:2007", False)
+    assert apply_job_edition({}, unit) == "2007"
+    with pytest.raises(ValueError, match="one governing edition"):
+        agent._job_edition(job, "Use both IS 800:2007 and IS 800:2026", False)
+    (job / "is800_basis.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="Missing IS 800 edition"):
+        agent._job_edition(job, "", True)
 
 
 def base(**fields):

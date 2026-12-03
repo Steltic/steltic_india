@@ -9,6 +9,7 @@ A MOCK model (model == "MOCK") runs a short scripted sequence that exercises the
 (auth -> job workspace -> sandbox -> stream) without any LLM, so the app is testable offline.
 """
 import json, os, time, hashlib
+from tempfile import NamedTemporaryFile
 import httpx
 from . import config, contract
 from .india_collections import IS800_REF
@@ -579,6 +580,8 @@ def _job_edition(job_dir, brief, resume):
         for path in (basis, job_dir / "design" / "calc_package.json"):
             if path.is_file():
                 meta = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(meta, dict) or (path == basis and "is800_edition" not in meta):
+                    raise ValueError(f"Missing IS 800 edition in {path.name}")
                 edition = str(meta.get("is800_edition", "2007"))
                 if edition not in ("2007", "2026"):
                     raise ValueError(f"Unsupported IS 800 edition in {path.name}")
@@ -587,9 +590,20 @@ def _job_edition(job_dir, brief, resume):
     years = {m[1] for m in IS800_REF.finditer(brief or "") if m[1]}
     if years - {"2007", "2026"}:
         raise ValueError("Supported editions are IS 800:2007 and IS 800:2026")
-    edition = "2007" if years == {"2007"} else "2026"
+    if len(years) > 1:
+        raise ValueError("The new design brief cites both IS 800 editions. Specify one governing edition for the job.")
+    edition = next(iter(years), "2026")
     job_dir.mkdir(parents=True, exist_ok=True)
-    basis.write_text(json.dumps({"is800_edition": edition}) + "\n", encoding="utf-8")
+    staged_basis = None
+    try:
+        with NamedTemporaryFile(mode="w", dir=job_dir, encoding="utf-8", delete=False) as temp:
+            staged_basis = temp.name
+            json.dump({"is800_edition": edition}, temp)
+            temp.write("\n")
+        os.replace(staged_basis, basis)
+    finally:
+        if staged_basis and os.path.exists(staged_basis):
+            os.unlink(staged_basis)
     return edition
 
 
