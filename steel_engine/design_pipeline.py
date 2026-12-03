@@ -2896,29 +2896,38 @@ def gantry_girder_checks(cfg, gd):
     # (e.g. channel cap / surge girder): {Iy_mm4, Zpy_mm3, cite} -> lateral stiffness and surge capacity of the
     # capped flange replace the bare top flange (Iy/2, Mdy/2)
     cf = [{"combo": "1.5DL+1.5CL(vertical+impact+surge)", "P_N": 0.0, "Mz_i_Nmm": 0.0, "Mz_j_Nmm": 0.0, "Mz_mid_Nmm": Mz,
-           "My_i_Nmm": 0.0 if cap else 2.0 * My, "My_j_Nmm": 0.0 if cap else 2.0 * My, "Vy_N": V, "Vz_N": 0.0}]
+           "My_i_Nmm": 0.0 if cap.get("Zpy_mm3") else 2.0 * My, "My_j_Nmm": 0.0 if cap.get("Zpy_mm3") else 2.0 * My, "Vy_N": V, "Vz_N": 0.0}]
     res = I8.member_check_is800(mem, cf, cfg=cfg)                  # 2 x My: bare top flange alone (Mdy/2)
     rows = _check_rows(res)
     caps = res.get("capacities") or {}
     Mdz_ltb = None
+    Mdy = (caps.get("Mdy") or {}).get("Md_Nmm")
     for pc in res.get("per_combo") or []:
         for c in pc.get("checks") or []:
             if c.get("Mdz_LTB_Nmm"):
                 Mdz_ltb = c["Mdz_LTB_Nmm"]
-    Mdy = (caps.get("Mdy") or {}).get("Md_Nmm")
-    if cap and cap.get("Zpy_mm3"):
-        Mdy_top = float(cap["Zpy_mm3"]) * fy / 1.10
+                Mdy = c.get("Mdy_Nmm", Mdy)
+    fourth_revision = res.get("is800_edition") == "2026"
+    surge_clause = "IS 800:2026 15.2.2 + 16.3" if fourth_revision else "IS 800:2007 8.2.2 + 9.3.1.1"
+    cap_fy = res.get("fy_MPa") if fourth_revision else fy
+    if cap.get("Zpy_mm3") and cap_fy:
+        Mdy_top = float(cap["Zpy_mm3"]) * cap_fy / 1.10
         top_note = "capped top flange (%s): Mdy_top = Zpy fy / gamma_m0 = %.1f kN-m" % (cap.get("cite"), Mdy_top / 1e6)
     else:
         Mdy_top = 0.5 * Mdy if Mdy else None
         top_note = "bare top flange alone (Mdy/2)"
-    if Mdz_ltb and Mdy_top:
+    if Mdz_ltb and Mdz_ltb > 0 and Mdy_top and Mdy_top > 0:
         lin = Mz / Mdz_ltb + My / Mdy_top
         rows.append({"name": "gantry biaxial: Mz/Mdz(LTB, LLT %.0f mm) + M_surge/Mdy_top (%s)" % (LLT, top_note),
                      "value": round(lin, 4), "limit": 1.0, "dc": lin, "ok": lin <= 1.0,
-                     "clause": "IS 800:2007 8.2.2 + 9.3.1.1 (linear sum, conservative practice bound)",
+                     "Mdz_LTB_Nmm": Mdz_ltb, "Mdy_top_Nmm": Mdy_top,
+                     "clause": surge_clause + " (linear sum, conservative practice bound)",
                      "cite": "top flange resists the surge alone; LTB moment capacity for the restraint spacing declared",
                      "source": "design_pipeline.gantry_girder_checks"})
+    elif fourth_revision:
+        rows.append({"name": "gantry biaxial: major-axis LTB and top-flange surge", "found": False,
+                     "value": None, "limit": 1.0, "dc": None, "ok": None, "clause": surge_clause,
+                     "reason": res.get("reason") or "Positive major-axis LTB and top-flange bending resistances required."})
     # web bearing (8.7.4) and web buckling (8.7.3.1) under one wheel with impact, factored
     W = fC * gd["wheel_load_with_impact_N"]
     tw, tf, d = float(p["tw"]), float(p["tf"]), float(p["d"])

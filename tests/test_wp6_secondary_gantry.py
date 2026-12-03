@@ -83,6 +83,30 @@ def test_gantry_girder_checks_numeric():
     assert g3["DC"] is None
 
 
+@pytest.mark.parametrize("cap", [{}, {"Iy_mm4": 4e8}, {"Zpy_mm3": 1.8e6, "Iy_mm4": 4e8}])
+def test_fourth_revision_keeps_gantry_ltb_and_top_flange_surge(cap):
+    cfg = dict(_cfg(), is800_edition="2026", crane=dict(EX14))
+    cfg["crane"]["top_flange_cap"] = cap
+    demands = IL.gantry_girder_demands(cfg)
+    result = DP.gantry_girder_checks(cfg, demands)
+    row = next(r for r in result["checks"] if r["name"].startswith("gantry biaxial"))
+    import india_is800 as I8
+    section = EX14["gantry_section"]
+    length = EX14["gantry_span_mm"]
+    actions = result["factored"]
+    member = dict(id="runway", role="beam", section=section, grade=cfg["steel_grade"],
+                  L_mm=length, Kz=1.0, Ky=1.0, LLT_sag_mm=EX14["gantry_LLT_mm"], LLT_hog_mm=length)
+    weak = 0.0 if "Zpy_mm3" in cap else 2.0 * actions["M_surge_Nmm"]
+    force = dict(combo="crane", P_N=0, Mz_mid_Nmm=actions["Mz_Nmm"], My_i_Nmm=weak,
+                 My_j_Nmm=weak, Vy_N=actions["V_N"], Vz_N=0)
+    member_result = I8.member_check_is800(member, [force], cfg=cfg)
+    bending = member_result["per_combo"][0]["checks"][0]
+    flange = cap["Zpy_mm3"] * member_result["fy_MPa"] / 1.10 if "Zpy_mm3" in cap else bending["Mdy_Nmm"] / 2
+    expected = actions["Mz_Nmm"] / bending["Mdz_LTB_Nmm"] + actions["M_surge_Nmm"] / flange
+    assert row["dc"] == pytest.approx(expected, rel=1e-6)
+    assert "IS 800:2026" in row["clause"]
+
+
 def test_table3_row_by_member_action():
     """WP6-fix: IS 800 Table 3 row (iv) 300 on LLT/ry for a beam with no axial compression; row (i) 180 stays for
     members in compression under DL + LL; row (iii) 250 when compression comes only from EQ / WL combinations."""
