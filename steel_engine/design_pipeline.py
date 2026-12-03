@@ -1140,7 +1140,7 @@ def section12_model_data(cfg, reg, length, role_of, env, per_case_tags, cases, i
                         break
                 return L_sup, sf_, dd, trib_
     except ImportError:
-        pass
+        _PB = None
     for t, (kind, sec, n1, n2) in reg.items():
         mid = "e%d" % t
         rec = _member_input_record(cfg, t, kind, sec, n1, n2, length[t], role_of[t])
@@ -1257,6 +1257,11 @@ def section12_model_data(cfg, reg, length, role_of, env, per_case_tags, cases, i
             lc = CD.base_load_cases(per_case_tags["records"].get(m["tag"]) or {})
             b = CD.base_entry(cfg, m, lc)
             if b:
+                segment = _PB.element(m["tag"]) if _PB else None
+                if segment and (segment["n1"], segment["n2"]) == (m["node_i"], m["node_j"]):
+                    parent = _PB.subdivided_member_id(segment)
+                    if parent:
+                        b["analysis_column_segment_of"] = parent
                 bases.append(b)
     md["connections"], md["bases"] = conns, bases
     # brace lines: the +/- Table 4 DL+EL combination in the line's direction (torsion variant a)

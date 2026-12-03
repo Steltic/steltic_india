@@ -576,3 +576,11 @@ def test_base_key_demand_takes_the_engines_hc_and_the_is18168_9_4_shear():
     # the 1.2 Vd reading keeps its floor
     lm.cfg["peb_rules"] = {}
     assert A.base_demands(lm, {}, {})["base#1"] >= out["base#1"]
+    # A physical member divided into analytical slices cannot supply the
+    # clear distance between seismic connections for a fourth-revision job.
+    lm.cfg["is800_edition"] = "2026"
+    lm.dump[1]["peb"] = {"member": "column", "f": (0., 0.25)}
+    lm.lab_of_member = lambda mid, selection: fx
+    assert A.base_demands(lm, {}, {})["base#0"] is None
+    lm.cfg["connections"]["column_base"]["lateral_col:" + fx]["Hc_mm"] = 4000.
+    assert A.base_demands(lm, {}, {})["base#0"] > 0

@@ -459,6 +459,15 @@ def element(t):
     return _REG["elements"].get(int(t)) if str(t).lstrip("e").isdigit() else None
 
 
+def subdivided_member_id(segment):
+    """Identify an analysis element that covers only part of its physical member."""
+    if segment and segment.get("f"):
+        start, end = sorted(segment["f"])
+        if start > 1e-9 or end < 1.0 - 1e-9:
+            return segment.get("member")
+    return None
+
+
 def stations(t):
     """(sec_i, sec_j) exact end sections of a stepped element of a tapered member, else None."""
     e = _REG["elements"].get(int(t))
