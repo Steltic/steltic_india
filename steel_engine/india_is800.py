@@ -3356,6 +3356,10 @@ def member_check_is800(member, combo_forces, *, cfg=None):
               it, cm_factor_span_load), Vy_N, Vz_N}]
     Returns {governing_combo, dc, ok, per_combo[...], capacities{...}, clause}.
     """
+    from is800_edition import design_edition
+    if design_edition(cfg if cfg is not None else member) == "2026":
+        from india_is800_2026 import member_check
+        return member_check(member, combo_forces)
     import sections as _S
     sec = member["section"]
     p = _S.props(sec, grade=member.get("grade"), process=member.get("process")) if str(sec).upper().startswith(("CHS", "NB")) else _S.props(sec)
@@ -3715,6 +3719,10 @@ def axial_member_check_is800(member, combo_forces, *, cfg=None, _pre=None):
     the member is in compression under dead + imposed load, (iii) 250 when compression arises only in wind /
     earthquake combinations, (vi) 400 for a member always in tension (L / r_min).  Returns the member_check_is800
     record shape."""
+    from is800_edition import design_edition
+    if design_edition(cfg if cfg is not None else member) == "2026":
+        from india_is800_2026 import member_check
+        return member_check(dict(member, axial_only=True), combo_forces)
     import sections as _S
     if _pre is None:
         sec = member["section"]

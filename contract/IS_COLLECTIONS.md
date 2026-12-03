@@ -8,7 +8,8 @@ both resolve to the same stem via `stem_for_collection()`.
 
 | collection= (either prefix) | stem |
 |-----------------------------|------|
-| `…_IS800` | `IS_800_2007` |
+| `…_IS800` or `…_IS800_2026` | `IS_800_2026` |
+| `…_IS800_2007` | `IS_800_2007` |
 | `…_IS808` | `IS_808_2021` |
 | `…_IS816` | `IS_816_1969` |
 | `…_IS9595` | `IS_9595_1996` |

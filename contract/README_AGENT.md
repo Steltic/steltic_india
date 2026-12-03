@@ -15,7 +15,7 @@ Produce a code-grounded 3D model, the IS 800 member / connection / Section 12 ch
 ## 2. RAG collections
 | Collection | Contains | Use it for |
 |---|---|---|
-| `engineering_standards_IS800` | IS 800:2007 | member limit states, connections, Section 12 |
+| `engineering_standards_IS800_2007` | IS 800:2007 | member limit states, connections, Section 12 |
 | `engineering_standards_IS808` | IS 808:2021 | section dimensions and properties |
 | `engineering_standards_IS816`, `IS9595`, `IS4000` | welding, weld procedures, HSFG bolts | connections |
 | `engineering_standards_IS1161`, `IS2062` | tubes, structural steel | grades, yield strength by thickness |

@@ -28,7 +28,8 @@ def test_contract_files_loaded_and_present():
     c = _prompt()
     t = c.system_contract()
     assert "[missing" not in t
-    assert "IS 800:2007 CLAUSE MAP" in t and "WORKED METHOD" in t
+    assert "IS 800:2026 clause map and worked method" in t
+    assert "IS 800:2007 CLAUSE MAP" in c.system_contract("2007")
     for f in c.CONTRACT_FILES:
         assert (ROOT / "contract" / f).exists()
     for f in ("III1_REFERENCE.md", "DESIGN_EG_INDEX.md", "AISC360_TOC.md"):
@@ -46,7 +47,7 @@ def test_hrload17_items_deleted(phrase):
 
 def test_prompt_states_india_basis():
     t = _prompt().system_prompt()
-    for must in ("Table 4", "7.8.2", "12.2.3", "7.7.1", "0.004 h", "R x", "kN/m2", "story_forces_units"):
+    for must in ("Table 4", "7.8.2", "18.3", "11.7", "0.004 h", "R x", "kN/m2", "story_forces_units"):
         assert must in t, must
 
 

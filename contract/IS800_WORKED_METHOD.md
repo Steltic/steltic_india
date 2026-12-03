@@ -3,7 +3,7 @@
 This is the check SEQUENCE the framework's `india_is800.member_check_is800` and
 `india_is800_s12.section12_checks` follow, with hand values you can use to confirm a result. Numbers
 are N, mm, MPa unless stated. Verify every clause you rely on against the RAG
-(`collection="engineering_standards_IS800"`, `clause="<id>"`).
+(`collection="engineering_standards_IS800_2007"`, `clause="<id>"`).
 
 ## 1. Material and section
 1. fy from IS 2062 by grade AND thickness (use max(tf, tw)): E250 250 (t <= 16), 240 (16-40), 230 (40-100);

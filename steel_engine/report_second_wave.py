@@ -121,7 +121,7 @@ def headline(pkg):
     pkg = pkg if isinstance(pkg, dict) else {}
     out = {"strength": None, "slenderness": None, "member_dc_max": None, "section12": {}, "connections": None,
            "secondary_members": None, "drift": None,
-           "basis": ("strength = largest IS 800 member resistance / 9.3 interaction ratio of any member group; "
+           "basis": ("strength = largest IS 800 member resistance or interaction ratio of any member group; "
                      "slenderness = largest KL/r over its IS 800 Table 3 limit; Section 12 checks split into "
                      "strength, slenderness and detailing (width-thickness, proportioning, geometry, deformation) "
                      "limits; connections and storey drift as their own rows"),
@@ -194,7 +194,7 @@ def headline_html(pkg, h=None):
     rows = []
     st, sl = h.get("strength"), h.get("slenderness")
     if st:
-        rows.append(["<b>Strength, members (IS 800 9.3 interaction, Chapter 6): the headline</b>", "<b>%s</b>" % _f(st["dc"]),
+        rows.append(["<b>Strength, members (IS 800 interaction, Chapter 6): the headline</b>", "<b>%s</b>" % _f(st["dc"]),
                      "1.0", _e(st["member"]), _e(st.get("combination") or "")])
     if sl:
         rows.append(["Slenderness, members (IS 800 Table 3, Chapter 6)",

@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 
 # collection alias (with or without engineering_standards_ prefix) -> stem
 COLLECTION_TO_STEM: dict[str, str] = {
     # Design
-    "IS800": "IS_800_2007",
-    "IS_800": "IS_800_2007",
+    "IS800": "IS_800_2026",
+    "IS_800": "IS_800_2026",
+    "IS800_2026": "IS_800_2026",
+    "IS_800_2026": "IS_800_2026",
+    "IS800_2007": "IS_800_2007",
+    "IS_800_2007": "IS_800_2007",
     "IS808": "IS_808_2021",
     "IS_808": "IS_808_2021",
     "IS816": "IS_816_1969",
@@ -72,7 +77,8 @@ for _k, _v in list(COLLECTION_TO_STEM.items()):
     COLLECTION_TO_STEM.setdefault(f"engineering_standard_{_k}", _v)
 
 STEM_TO_COLLECTION: dict[str, str] = {
-    "IS_800_2007": "engineering_standards_IS800",
+    "IS_800_2026": "engineering_standards_IS800",
+    "IS_800_2007": "engineering_standards_IS800_2007",
     "IS_808_2021": "engineering_standards_IS808",
     "IS_816_1969": "engineering_standards_IS816",
     "IS_9595_1996": "engineering_standards_IS9595",
@@ -149,10 +155,20 @@ def normalize_collection(name: str) -> str:
     return raw
 
 
+IS800_REF = re.compile(r"(?<!\w)IS[\s_-]*800(?:[\s:_-]+\(?([0-9]{4})\)?)?(?!\w)", re.I)
+
+
+def is800_selector(name: str):
+    return IS800_REF.fullmatch(re.sub(r"^engineering_standards?_", "", str(name or "").strip(), flags=re.I))
+
+
 def stem_for_collection(name: str) -> str | None:
     if not name:
         return None
     key = str(name).strip()
+    edition = is800_selector(key)
+    if edition:
+        return "IS_800_" + (edition[1] or "2026")
     if key in COLLECTION_TO_STEM:
         return COLLECTION_TO_STEM[key]
     # strip prefix and retry

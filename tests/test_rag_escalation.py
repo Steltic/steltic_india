@@ -143,7 +143,7 @@ def test_an_explicit_exact_type_sends_the_id_alone_with_its_kind():
     ws = Exact(lambda q, c, cl, n: 0)
     out = ws.search_engineering_standards("8.2.2.1", C800, type="exact_section", doc="IS_800_2007",
                                           context_neighbors=1, purpose="Mcr")
-    assert ws.wire == [{"query": "", "collection": C800, "clause": "8.2.2.1", "chapter": "", "type": "exact_section",
+    assert ws.wire == [{"query": "", "collection": "engineering_standards_IS800_2007", "clause": "8.2.2.1", "chapter": "", "type": "exact_section",
                         "neighbors": 1}]
     assert out["policy"] == "exact_section 8.2.2.1" and len(out["results"]) == 1
 

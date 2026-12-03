@@ -494,6 +494,8 @@ def validate_table4(combos, cfg=None) -> list:
     """Each explicit combination's (fD, fL, |f_lat|) must be an IS 800 Table 4 (or 12.2.3 / IS 18168 5.5) set."""
     out = []
     allowed = [t for v in TABLE4_SETS.values() for t in v]
+    from is800_edition import design_edition
+    fourth = design_edition(cfg) == "2026"
     for i, c in enumerate(combos or []):
         if not isinstance(c, dict):
             continue
@@ -510,6 +512,11 @@ def validate_table4(combos, cfg=None) -> list:
         if f is not None and abs(abs(float(vert.get("coef", 0.0))) - 1.0) < 1e-9:
             fl = fl / 0.3                          # IS 1893 6.3.4.1(c): ELZ leading, 0.3 EL accompanying
         fC = float(c.get("fC") or 0.0)
+        if fourth and c.get("service") and (c.get("fE") or str(c.get("lateral_ref", "")).startswith("EQ")) and fL:
+            if abs(fD-1.0) < 1e-6 and abs(fL-.8) < 1e-6 and abs(fl-1.0) < 1e-6:
+                continue
+            out.append(("ERROR", "IS 800:2026 Table 4(v) requires the full earthquake effect with accompanying imposed load at service."))
+            continue
         if fC:
             if not any(abs(fD - a) < 1e-6 and abs(fL - b) < 1e-6 and abs(fC - cc) < 1e-6 and abs(fl - e) < 1e-6
                        for a, b, cc, e in TABLE4_CRANE_SETS):

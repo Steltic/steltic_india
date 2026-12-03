@@ -192,7 +192,7 @@ _SKIP_DIRS = {"design", "figs", "units"}
 
 
 def prepare_run_dir(job_dir, run_dir):
-    """A clean copy of the job's inputs: scripts and data files copied, rag/ linked, secondary/ copied."""
+    """Copy job inputs and share local retrieval evidence where directory links are available."""
     os.makedirs(run_dir, exist_ok=True)
     for f in sorted(os.listdir(job_dir)):
         src, dst = os.path.join(job_dir, f), os.path.join(run_dir, f)
@@ -201,7 +201,14 @@ def prepare_run_dir(job_dir, run_dir):
                 continue
             if f == "rag":
                 if not os.path.lexists(dst):
-                    os.symlink(os.path.abspath(src), dst)
+                    try:
+                        os.symlink(os.path.abspath(src), dst, target_is_directory=True)
+                    except OSError as exc:
+                        if getattr(exc, "winerror", None) != 1314:
+                            raise
+                        shutil.copytree(src, dst)
+                elif os.path.isdir(dst) and not os.path.islink(dst):
+                    shutil.copytree(src, dst, dirs_exist_ok=True)
                 continue
             if f == "secondary":
                 shutil.copytree(src, dst, dirs_exist_ok=True)
@@ -2275,7 +2282,8 @@ def base_demands(lm, x, base_counts):
     import peb_levers as PL
     import sections as S
     cfg = lm.cfg
-    rule_an = bool(PL.base_shear_note(cfg))
+    from is800_edition import design_edition
+    rule_an = design_edition(cfg) == "2007" and bool(PL.base_shear_note(cfg))
     conn = cfg.get("connections") or {}
     s12 = {}
     for c in (lm.pkg.get("capacity_design") or {}).get("section12", {}).get("checks") or []:
@@ -2404,7 +2412,18 @@ def base_plate_cases(lm, x):
                 if ax in ("z", "y") and sec_new != sec_old:
                     m0 = S12.mpc_9_3_1_2(p0, fy0, P, ax)[0]
                     m1 = S12.mpc_9_3_1_2(p1, fy1, P, ax)[0]
-                    if m0 > 0:
+                    from is800_edition import design_edition
+                    if design_edition(cfg) == "2026":
+                        # A changed section can be governed by the full 18.12.1 capacity
+                        # or by the axial-reduced IS 18168 term. Bound both.
+                        zp_key = "Zx" if ax == "z" else "Zy"
+                        full0, full1 = p0[zp_key]*fy0, p1[zp_key]*fy1
+                        factor = max(full1/full0, m1/m0 if m0 > 0 else 0)
+                        if ax == "z":
+                            mz = max(1.2*full1, mz*factor)
+                        else:
+                            my = max(1.2*full1, my*factor)
+                    elif m0 > 0:
                         if ax == "z":
                             mz *= m1 / m0
                         else:
@@ -2427,6 +2446,12 @@ def _base_geo(cfg, spec, sec, pl, key_dims=None):
         b, t, h = key_dims
         sp["shear_key"] = shear_key(b, t, h, plate_fy(t, "E250"), float(sp.get("fck_MPa") or 30.0))
     b = {k: v for k, v in sp.items() if k not in ("fixed", "axis")}
+    from is800_edition import design_edition
+    if design_edition(cfg) == "2026":
+        b["is800_edition"] = "2026"
+        forces = (cfg.get("load_plan") or {}).get("story_forces") or {}
+        b["transfers_earthquake"] = bool(b.get("transfers_earthquake") or any(
+            key.startswith("EQ_") and value for key, value in forces.items()))
     pg, jg = CD._plate_grades(cfg, sp)
     if pg is not None:
         b.setdefault("plate_grade", pg)

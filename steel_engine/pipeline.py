@@ -72,6 +72,9 @@ def build_and_preview(name, cfg=None):
         raise SystemExit("cfg '%s' is not registered -- pass cfg=<your building dict>." % name)
     c = E.CFG[name]
     root = _root(name); os.makedirs(root, exist_ok=True)
+    if E._india_job(E.CFG[name]):
+        from is800_edition import apply_job_edition
+        apply_job_edition(E.CFG[name], root)
     try:
         import plot_model as PM
         figs = PM.figures(name, os.path.join(root, "figs"))
@@ -126,6 +129,10 @@ def design_and_report(name, cfg=None, do_report=True):
         raise SystemExit("cfg '%s' is not registered -- pass cfg=<your building dict>." % name)
 
     root = _root(name); os.makedirs(root, exist_ok=True)
+    cfg = E.CFG[name]
+    if E._india_job(cfg):
+        from is800_edition import apply_job_edition
+        apply_job_edition(cfg, root)
     out = {"name": name, "root": root}
     if E.CFG[name].get("peb_rules"):
         # PEB-LEVERS: collateral_in_uplift True folds D_roof_collateral / D_roof_pv into D_roof (peb_levers)

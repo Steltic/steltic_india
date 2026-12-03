@@ -486,8 +486,11 @@ def register_custom_sections(cfg):
                   web-tapered welded I, registered as its stepped welded I segments (PEB, 2026-10)
       'double_angle' {angle, gap_mm, connected_leg ('D' | 'B'), source}
                   two IS 808 angles back to back on a gusset (MSME angle truss, 2026-10)."""
+    from is800_edition import corrugated_web
     nseg_default = int(cfg.get("taper_nseg") or 8)
     for nm, spec in (cfg.get("custom_sections") or {}).items():
+        if corrugated_web(spec):
+            raise ValueError("%s: corrugated webs require IS 800:2026 Annex G; flat-web properties are inapplicable." % nm)
         typ = str(spec.get("type", "box")).lower()
         if typ == "box":
             register_box(nm, spec["B_mm"], spec["D_mm"], spec["tf_mm"], spec["tw_mm"],

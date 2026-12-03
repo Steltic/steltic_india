@@ -168,6 +168,7 @@ def design_units(name, cfg_units, joints=None, do_report=True):
         status, reasons = _unit_status(out, pkg)
         rep = os.path.join(uroot, "report.html")
         units[u] = {"job": sub, "root": uroot, "status": status, "reasons": reasons,
+                    "is800_edition": (pkg or {}).get("is800_edition"),
                     "report_html": rep if os.path.exists(rep) else None,
                     "displacements": (pkg or {}).get("unit_displacements") or {},
                     "model_valid": out.get("model_valid")}
@@ -210,7 +211,7 @@ def design_units(name, cfg_units, joints=None, do_report=True):
     for u, r in units.items():
         link = ("html", "<a href='units/%s/report.html'>units/%s/report.html</a>" % (u, u)) if r["report_html"] \
             else "not rendered"
-        rows.append([u, r["status"].upper(), link, len(r["reasons"])])
+        rows.append([u, r["is800_edition"] or "", r["status"].upper(), link, len(r["reasons"])])
     jrows = [[j["id"], "%s / %s" % tuple(j["units"]), j["direction"],
               "%.1f" % j["value"] if j.get("value") is not None else "n/a", j.get("limit"),
               "%.3f" % j["dc"] if j.get("dc") is not None else "n/a",
@@ -219,7 +220,7 @@ def design_units(name, cfg_units, joints=None, do_report=True):
     page = PF.html_index("%s -- units" % name,
                          "Combined design status: %s. Each unit is a separate structure (own model, analysis and "
                          "report); joints are checked to IS 1893 7.11.3 from the units' 7.11.1 displacements." % status.upper(),
-                         [("Units", ["unit", "status", "report", "open reasons"], rows),
+                         [("Units", ["unit", "IS 800 edition", "status", "report", "open reasons"], rows),
                           ("Joints (IS 1893 7.11.3)", ["joint", "units", "dir", "required mm", "gap mm", "D/C", "result",
                                                        "basis", "cite"], jrows)])
     with open(summary["units_index"], "w", encoding="utf-8") as f:

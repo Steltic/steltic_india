@@ -1337,21 +1337,28 @@ def india_seismic_params(cfg):
         return None
     out = {"Z": pick("Z"), "I": pick("I", "Ie"), "R": pick("R"), "soil": pick("soil", "soil_type"),
            "zone": pick("zone")}
+    import india_seismic_gates as _G
+    from is800_edition import design_edition
+    sr = _G.resolve_system_R(cfg)
+    if design_edition(cfg) == "2026":
+        R_code = sr["R_code"]
+        if not R_code:
+            raise ValueError("No IS 800:2026 response factor found for the declared frame system.")
+        if out["R"] is None:
+            out["R"] = R_code
+        if not 0 < float(out["R"]) <= R_code or sr["errors"]:
+            raise ValueError("Invalid response factor for %s. %s" % (sr["cite"], " ".join(sr["errors"])))
+        out["R_basis"] = sr["cite"]
     miss = [k for k in ("Z", "I", "R", "soil") if out[k] is None]
     if miss:
         raise ValueError("IS 1893 seismic parameters missing: %s (seismic_summary / cfg['seis'])" % miss)
     out["Z"], out["I"], out["R"] = float(out["Z"]), float(out["I"]), float(out["R"])
     # H06: per-direction R (cfg R_x / R_y validated against Table 9 per direction); default = R for both
     out["R_x"] = out["R_y"] = out["R"]
-    try:
-        import india_seismic_gates as _G
-        sr = _G.resolve_system_R(cfg)
-        for d in ("x", "y"):
-            if sr.get("R_%s_declared" % d) is not None and sr.get("R_" + d) is not None:
-                out["R_" + d] = float(sr["R_" + d])
-                out["R_%s_basis" % d] = sr.get("R_%s_basis" % d)
-    except Exception:
-        pass
+    for d in ("x", "y"):
+        if sr.get("R_%s_declared" % d) is not None and sr.get("R_" + d) is not None:
+            out["R_" + d] = float(sr["R_" + d])
+            out["R_%s_basis" % d] = sr.get("R_%s_basis" % d)
     return out
 
 
