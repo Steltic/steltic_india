@@ -82,3 +82,13 @@ def test_concurrent_corner_pressure_uses_current_bearing_strength():
     assert checks["bearing_biaxial"]["value"] == pytest.approx(4 + .5 + .375)
     assert checks["bearing_biaxial"]["limit"] == 18
     assert checks["bearing_biaxial"]["clause"] == "IS 800:2026 14.4.1"
+
+
+@pytest.mark.parametrize(("provided", "expected_dc", "expected_ok"), [
+    (16, 0.375, True), (6, 1.0, True), (4, 1.5, False), (0, None, False), (None, None, None),
+])
+def test_seismic_anchor_count_uses_required_over_provided(provided, expected_dc, expected_ok):
+    anchors = {} if provided is None else {"n_total": provided}
+    check = base(is800_edition="2026", transfers_earthquake=True, anchors=anchors)["checks"]["minimum_anchor_count"]
+    assert (check["value"], check["limit"]) == (6, provided)
+    assert (check["dc"], check["ok"]) == (expected_dc, expected_ok)

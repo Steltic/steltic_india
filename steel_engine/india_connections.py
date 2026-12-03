@@ -1131,11 +1131,11 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
         if n_total is not None and (isinstance(n_total, bool) or not isinstance(n_total, (int, float)) or
                                     not math.isfinite(n_total) or n_total != int(n_total) or n_total < 0):
             raise ValueError("anchors.n_total must be a nonnegative integer")
-        checks["minimum_anchor_count"] = {
-            "value": n_total, "limit": minimum, "ok": n_total >= minimum if n_total is not None else None,
-            "dc": None, "gate": True, "clause": "IS 800:2026 14.4.3", "cite": "minimum number of foundation anchors",
-            "source": "steel_engine/india_connections.py",
-        }
+        checks["minimum_anchor_count"] = _check(
+            minimum, n_total, ok=n_total >= minimum if n_total is not None else None, gate=True,
+            clause="IS 800:2026 14.4.3", cite="minimum required foundation anchors / provided count",
+            required_count=minimum, provided_count=n_total,
+        )
     fy_plate_MPa, _pfy = plate_fy_is2062(fy_plate_MPa, t_plate_mm, plate_grade, job_grade=job_steel_grade,
                                          what="base plate")
     _sfy = None
