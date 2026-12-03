@@ -941,7 +941,7 @@ def column_checks(system, model_data, cfg):
                             cite="column sections used in SCBF shall be plastic (3.7.2)", member=m["id"],
                             ok=(sc["section_class"] == "plastic") if sc["section_class"] else None, **bas))
         if "SMF" in systems:
-            out.append(material_gate(m, clause="12.11.1", props=p, cfg=cfg, system=sysn))
+            out.append(material_gate(m, clause="12.11.1", props=p, cfg=cfg, system="SMF"))
             sc, bas = table2_class_by_combination(m, p, fy, model_data) if fy else ({"section_class": None}, {})
             out.append(_chk("smf_column_class", sc["section_class"], "plastic or compact",
                             clause="IS 800:2007 12.11.3.1", member=m["id"],

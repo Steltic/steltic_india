@@ -56,6 +56,12 @@ def test_mixed_axes_keep_shared_column_and_exclude_pinned_collector(moment, brac
         assert members_for("smf_column_class") == {"e1", "e2", "e7"}
         assert members_for("scbf_column_plastic") == {"e1", "e3", "e7"}
         assert "e5" not in members_for("is18168_6_2_beam_bracing")
+        for m in model["members"]:
+            if m["id"] == "e2":
+                m["grade"] = "E350B0"
+        reversed_rows = seismic.section12_checks(braced + "+" + moment, model, cfg)["checks"]
+        assert any(r["id"] == "material_E250B" and r.get("member") == "e2" and r["ok"] is False and
+                   "18.11.1" in r["clause"] for r in reversed_rows)
         assert not any(r["id"] == "scbf_column_plastic" for r in rows_for("2007"))
     assert "frame_participation" not in {r["id"] for r in rows}
     assert all("section18_systems" not in m for m in model["members"])
