@@ -478,7 +478,7 @@ def _bending_record(p, member, cf, fy, tension, comp, lengths):
         area = z_section.get("A_eff_mm2", p["A"])
         nd = tension["Td_N"] if force < 0 else area*fy/legacy.GAMMA_M0_DEFAULT
         section_ratio = abs(force)/nd + moment/mdz + minor/mdy
-        result = dict(section_dc=section_ratio, section_class=cls, table2=sc, moment_sign=sign, LLT_mm=length,
+        result = dict(section_dc=section_ratio, section_class=cls, table2=sc, moment_sign=sign, LLT_mm=length, Mdy_Nmm=mdy,
                       Mdz_LTB_Nmm=ml, chi_LT=ltb.get("chi_LT"), lambda_LT=ltb.get("lambda_LT"), fm=fm,
                       alpha_LT=ltb.get("alpha_LT"), cite="IS 800:2026 15.2.2, 16.2–16.3 and Tables 13–14, 18–19")
         if cls == "slender":
