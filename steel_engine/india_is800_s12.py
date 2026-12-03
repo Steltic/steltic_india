@@ -1,4 +1,4 @@
-"""IS 800:2007 Section 12 system checks (WP2.4) + IS 18168:2023 EBF links (D2).
+"""IS 800 seismic frame checks and IS 18168:2023 EBF links.
 
 Entry point: section12_checks(system, model_data, cfg) -> {system, supported, ok, checks[...], advisories[...]}.
 
@@ -36,11 +36,13 @@ cfg: {zone ('II'..'V' or Z), I, brace_config ('X'|'diagonal'|'chevron'|'V'|'K'),
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Dict, List, Optional
 
 import india_is800 as I8
 import india_connections as C
 import india_is18168 as I18
+from is800_edition import design_edition
 
 SRC = "steel_engine/india_is800_s12.py"
 SUPPORTED_SYSTEMS = ("OCBF", "SCBF", "EBF", "OMF", "SMF")
@@ -135,6 +137,10 @@ def zone_gate(system, cfg):
     sysn = normalize_system(system)
     zone = _zone_roman((cfg or {}).get("zone") or (cfg or {}).get("Z"))
     I = (cfg or {}).get("I")
+    if design_edition(cfg) == "2026" and sysn in ("OMF", "OCBF"):
+        return _chk("zone_gate", zone, "II only", member=None, clause="IS 800:2026 18.1.2–18.1.3",
+                    cite="Ordinary seismic frames are permitted in Zone II.", dc=None,
+                    ok=None if zone is None else zone == "II")
     clause = {"OCBF": "IS 800:2007 12.7.1.1; IS 1893 (Part 1):2016 Table 9 Note 1 (Amd 2)",
               "OMF": "IS 800:2007 12.10.1.1; IS 1893 (Part 1):2016 Table 9 Note 1 (Amd 2)"}.get(sysn)
     if clause is None:
@@ -152,6 +158,8 @@ def material_gate(member, *, clause, props=None, cfg=None, system=None):
     E250 with an impact-tested quality (B0 or C; BR only when the RT impact test is specified - Table 3 Note 3).
     IS 1161 YSt tubes are not IS 2062 and fail; IS 18168:2023 5.2 (which governs where applicable) also admits
     E250-E350 (B0 or C) or steels with elongation >= 22 % - IS 1161 Table 2 gives 10-20 %, so tubes still fail."""
+    if design_edition(cfg) == "2026":
+        return _material_gate_2026(member, props or {}, system)
     cite = "IS 800:2007 %s 'E250B steel of IS 2062'; IS 2062:2025 Table 3 qualities" % clause
     grade = member.get("grade")
     p = props or {}
@@ -192,6 +200,52 @@ def material_gate(member, *, clause, props=None, cfg=None, system=None):
 
 
 # ------------------------------------------------------------------------------------------ helpers
+def _finite_input(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _material_gate_2026(member, props, system):
+    """Check the grade prescribed for the member and the companion material qualification."""
+    system = normalize_system(system)
+    smf = system == "SMF"
+    clause = "IS 800:2026 " + ("18.11.1" if smf else "18.8.2.1") + "; IS 18168:2023 5.2"
+    grade = member.get("grade")
+    allowed = "E250BR or E250B0" if smf else "E250B (IS 2062)"
+    if system == "EBF":
+        clause, allowed = "IS 18168:2023 5.2", "IS 2062 qualifying structural grade or documented equivalent."
+    check_id = "is18168_material" if system == "EBF" else "material_E250B"
+    args = dict(member=member.get("id"), clause=clause, cite=allowed, dc=None)
+    if not grade:
+        return _chk(check_id, None, allowed, ok=None, reason="Steel grade is missing.", **args)
+    key, quality = I8.parse_is2062_grade(grade)
+    token = re.sub(r"[\s-]", "", str(grade).upper())
+    product_grade = bool(re.fullmatch(r"(?:IS2062)?E\d{3}(?:BR|B0|BO|B|C|A)?", token))
+    if system == "EBF":
+        qualified = product_grade and key in ("E250", "E275", "E300", "E350") and quality in ("B0", "C")
+    else:
+        if not product_grade or key != "E250" or quality not in (("BR", "B0") if smf else ("BR", "B0", "B")):
+            return _chk(check_id, grade, allowed, ok=False, **args)
+        qualified = quality == "B0"
+    if qualified:
+        return _chk(check_id, grade, allowed, ok=True, **args)
+    fy, fu = (_fy(member, props, {"is800_edition": "2026"}) if props else
+              (_finite_input(member.get("fy_MPa")), _finite_input(member.get("fu_MPa"))))
+    elongation = _finite_input(member.get("elongation_percent"))
+    impact = _finite_input(member.get("charpy_at_0c_J"))
+    criteria = (fy <= 350 if fy else None, fu / fy >= 1.15 if fy and fu else None,
+                elongation >= 22 if elongation is not None else None,
+                impact >= 27 if impact is not None else None)
+    ok = False if False in criteria else (None if None in criteria else True)
+    return _chk(check_id, grade, allowed, ok=ok, **args,
+                reason=None if ok else "Check the equivalent material properties under IS 18168:2023 5.2(b).")
+
+
 def _props(member):
     import sections as S
     sec = member["section"]
@@ -200,11 +254,23 @@ def _props(member):
     return S.props(sec)
 
 
-def _fy(member, p):
-    if member.get("fy_MPa"):
-        return float(member["fy_MPa"]), float(member.get("fu_MPa") or 0) or None
-    m = I8.material_for_section(p, member.get("grade"), process=member.get("process"))
+def _fy(member, p, cfg=None):
+    if design_edition(cfg or member) == "2026":
+        import india_is800_2026 as revision
+        m = revision.material(p, member.get("grade"), process=member.get("process"))
+    else:
+        if member.get("fy_MPa"):
+            return float(member["fy_MPa"]), float(member.get("fu_MPa") or 0) or None
+        m = I8.material_for_section(p, member.get("grade"), process=member.get("process"))
     return m.get("fy_MPa"), m.get("fu_MPa")
+
+
+def _compression(member, props, fy, klz, kly, cfg=None):
+    args = dict(KLz_mm=klz, KLy_mm=kly, process=member.get("process"))
+    if design_edition(cfg or member) == "2026":
+        import india_is800_2026 as revision
+        return revision.compression_capacity(props, fy, welded=member.get("welded") or props.get("welded", False), **args)
+    return I8.compression_capacity(props, fy, **args)
 
 
 def _forces(model_data, mid):
@@ -255,7 +321,7 @@ def earthquake_record(f):
     return (f.get("family") == "12.2.3") or str(f.get("lateral_kind") or "").upper() == "EQ"
 
 
-def table2_class_by_combination(m, p, fy, model_data, *, families=None, loading="bending", hinge="major"):
+def table2_class_by_combination(m, p, fy, model_data, *, families=None, loading="bending", hinge="major", cfg=None):
     """The IS 800 Table 2 class of a member for a Section 12 section-class gate (12.7.2.4, 12.8.2.5, 12.8.4.1,
     12.11.3.1), Steltic ruling D-T11 for the gates (india_is800.D_T11_GATE_CITE, lead ruling on open point 2,
     2026-11-06): the gate is about the plastic hinge that forms under earthquake, so it is judged in the earthquake
@@ -279,6 +345,9 @@ def table2_class_by_combination(m, p, fy, model_data, *, families=None, loading=
         fs_all = [f for f in fs_all if (f.get("family") or "table4") in families]
     fs = [f for f in fs_all if earthquake_record(f)]
     n_not = len(fs_all) - len(fs)
+    fourth = design_edition(cfg or model_data) == "2026"
+    if fourth and fs:
+        return _seismic_class_2026(p, fy, fs, loading, hinge, n_not)
     if not fs:
         # review R2-1: no earthquake record -- the gate is not judged (not applicable under no_seismic, else not
         # evaluated), never classified at N = 0 and passed
@@ -318,6 +387,28 @@ def table2_class_by_combination(m, p, fy, model_data, *, families=None, loading=
            "n_records": len(fs_all), "n_records_judged": len(fs), "n_records_not_judged": n_not,
            "class_without_axial_force": sc0.get("section_class")}
     return sc, rec
+
+
+def _seismic_class_2026(props, fy, forces, loading, hinge, n_not):
+    """Keep N and bending moments together for each member end in each earthquake combination."""
+    import india_is800_2026 as revision
+    worst = None
+    for force in forces:
+        compression = float(force.get("P_N") or 0)
+        for end in ("i", "j"):
+            mz = force.get("Mz_" + end + "_Nmm", force.get("Mz_Nmm"))
+            my = force.get("My_" + end + "_Nmm", force.get("My_Nmm", 0))
+            section = revision.section_class(props, fy, loading=loading,
+                axial_only=loading == "axial" or (hinge == "minor" and not (mz or my)),
+                P_N=compression, Mz_Nmm=mz, My_Nmm=my)
+            category = section.get("section_class")
+            rank = I8._ORDER.get(category, 99)
+            if worst is None or rank > worst[0]:
+                worst = (rank, section, force, end)
+    _, section, force, end = worst
+    return section, dict(class_basis="IS 800:2026 10.8.2, Table 2; governing earthquake combination and end",
+                         governing_combo=force.get("combo"), governing_end=end, hinge_axis=hinge,
+                         governing_P_N=force.get("P_N"), n_records_judged=len(forces), n_records_not_judged=n_not)
 
 
 def _table2_column_row(m, p, fy, model_data, cite):
@@ -394,7 +485,7 @@ def brace_member_checks(system, m, model_data, cfg):
         p = _props(m)
     except KeyError as e:
         return [_na("brace_section", clause="IS 800:2007 12.7/12.8", cite="section", member=m.get("id"), reason=str(e))]
-    fy, fu = _fy(m, p)
+    fy, fu = _fy(m, p, cfg)
     sec_cl = "12.7" if sysn == "OCBF" else "12.8"
     if sysn == "SCBF":
         out.append(material_gate(m, clause="12.8.2.1", props=p, cfg=cfg, system=sysn))
@@ -419,7 +510,7 @@ def brace_member_checks(system, m, model_data, cfg):
                     ok=(klr < lim) if strict else (klr <= lim), Kz=m.get("Kz") or 1.0, Ky=m.get("Ky") or 1.0,
                     L_mm=L, KL_r_basis=klr_basis) if klr else
                _na("brace_KL_r", clause=klr_clause, cite="KL/r", member=m["id"], reason="L_mm missing"))
-    comp = I8.compression_capacity(p, fy, KLz_mm=KLz, KLy_mm=KLy, process=m.get("process")) if L else {"found": False}
+    comp = _compression(m, p, fy, KLz, KLy, cfg) if L else {"found": False}
     Pc = _brace_compression(model_data, m, families=("table4",))
     fac = 0.8 if sysn == "OCBF" else 1.0
     cl = "IS 800:2007 12.7.2.2" if sysn == "OCBF" else "IS 800:2007 12.8.2.3"
@@ -437,8 +528,8 @@ def brace_member_checks(system, m, model_data, cfg):
     hinge, hrec = brace_hinge_axis(m, p)
     sc, bas = table2_class_by_combination(m, p, fy, model_data, families=("table4",),
                                           loading="axial" if p.get("section_type") in ("CHS", "angle") else "bending",
-                                          hinge=hinge)
-    sc_m, bas_m = table2_class_by_combination(m, p, fy, model_data, families=("table4",), hinge=hinge)
+                                          hinge=hinge, cfg=cfg)
+    sc_m, bas_m = table2_class_by_combination(m, p, fy, model_data, families=("table4",), hinge=hinge, cfg=cfg)
     bas, bas_m = dict(bas, **hrec), dict(bas_m, **hrec)
     if sysn == "OCBF":
         out.append(_chk("brace_not_slender", sc["section_class"], "not slender", clause="IS 800:2007 12.7.2.4",
@@ -448,6 +539,9 @@ def brace_member_checks(system, m, model_data, cfg):
         out.append(_chk("brace_plastic", sc_m["section_class"], "plastic", clause="IS 800:2007 12.8.2.5",
                         cite="braced cross-section shall be plastic (3.7.2)", member=m["id"],
                         ok=(sc_m["section_class"] == "plastic") if sc_m["section_class"] else None, **bas_m))
+    if sysn == "SCBF" and design_edition(cfg) == "2026":
+        # The fourth revision ends the SCBF brace-member provisions at 18.8.2.6.
+        return out
     An = m.get("An_mm2")
     gy_cl = "IS 800:2007 12.7.2.6" if sysn == "OCBF" else "IS 800:2007 12.8.2.7"
     if An and fu:
@@ -466,12 +560,32 @@ def brace_connection_force(system, m, model_data, *, conn=None, cfg=None):
     IS 18168:2023 10.4.1 (Zones III-V SCBF): expected yield max(1.1 Ry fy Ag, Ru fu An) replaces 1.1 fy Ag (stricter)."""
     sysn = normalize_system(system)
     p = _props(m)
-    fy, _ = _fy(m, p)
+    fy, _ = _fy(m, p, cfg)
     if not fy:
         return {"found": False, "demand_N": None, "reason": "grade/fy not resolved"}
     Ag = p["A"]
     sys_max = (conn or {}).get("system_max_force_N")
+    if design_edition(cfg) == "2026" and sys_max is not None:
+        sys_max = _finite_input(sys_max)
+        if sys_max is None or sys_max <= 0:
+            return {"found": False, "demand_N": None, "reason": "The transferable force must be positive."}
     a18 = is18168_status(sysn, cfg)
+    if sysn == "SCBF" and design_edition(cfg) == "2026":
+        ry, _ = _ry(m, p)
+        key, quality = I8.parse_is2062_grade(str(m.get("grade") or ""))
+        ru = I18.RU.get(key, 1.2) if quality in ("B0", "C") else 1.2
+        _, fu = _fy(m, p, cfg)
+        # The gross section bounds the net area when no hole deductions are available.
+        expected_net_area = _finite_input(m.get("An_mm2", Ag))
+        if not fu or expected_net_area is None or not 0 < expected_net_area <= Ag:
+            return {"found": False, "demand_N": None, "reason": "Valid net area and tensile strength are required."}
+        terms = {"expected brace tension": max(1.1 * ry * fy * Ag, ru * fu * expected_net_area)}
+        if sys_max is not None and sys_max > 0:
+            terms["transferable system force"] = float(sys_max)
+        governing = min(terms, key=terms.get)
+        return {"found": True, "demand_N": terms[governing], "basis": governing, "candidates": terms,
+                "Ag_mm2": Ag, "fy_MPa": fy, "clause": "IS 18168:2023 10.4.1",
+                "cite": "IS 800:2026 18.1.2 invokes the companion SCBF connection provisions."}
     if sysn == "SCBF":
         base = 1.1 * fy * Ag
         cands = {"1.1 fy Ag (12.8.3.1a)": base}
@@ -480,7 +594,7 @@ def brace_connection_force(system, m, model_data, *, conn=None, cfg=None):
             # IS 18168 10.4.1(a): max(1.1 Ry fy Ag, Ru fu An) -- stricter than IS 800's 1.1 fy Ag; both cited
             ry, ry_note = _ry(m, p)
             ru = I18.RU.get(I8.parse_is2062_grade(str(m.get("grade") or ""))[0] or "", 1.2)
-            _, fu = _fy(m, p)
+            _, fu = _fy(m, p, cfg)
             An = m.get("An_mm2") or Ag
             exp_ = max(1.1 * ry * fy * Ag, (ru * fu * An) if fu else 0.0)
             cands["max(1.1 Ry fy Ag, Ru fu An) (IS 18168 10.4.1a; %s)" % ry_note] = exp_
@@ -516,13 +630,14 @@ def brace_connection_force(system, m, model_data, *, conn=None, cfg=None):
                         "not more than the expected brace strength"}
     else:
         base = 1.2 * fy * Ag
-        cands = {"1.2 fy Ag (12.7.3.1a)": base}
+        fourth = design_edition(cfg) == "2026"
+        cands = {"expected brace yield" if fourth else "1.2 fy Ag (12.7.3.1a)": base}
         f1223 = [abs(f.get("P_N", 0.0)) for f in _forces(model_data, m["id"]) if f.get("family") == "12.2.3"]
         if f1223:
-            cands["12.2.3 force (12.7.3.1b)"] = max(f1223)
+            cands["amplified earthquake force" if fourth else "12.2.3 force (12.7.3.1b)"] = max(f1223)
         if sys_max:
-            cands["system maximum (12.7.3.1c)"] = float(sys_max)
-        clause = "IS 800:2007 12.7.3.1"
+            cands["transferable system force" if fourth else "system maximum (12.7.3.1c)"] = float(sys_max)
+        clause = "IS 800:2026 18.7.3.1" if fourth else "IS 800:2007 12.7.3.1"
     gov = min(cands, key=cands.get)
     return {"found": True, "demand_N": cands[gov], "basis": gov, "candidates": cands, "clause": clause,
             "Ag_mm2": Ag, "fy_MPa": fy, "cite": "bracing end connections designed for the minimum of the listed forces"}
@@ -547,7 +662,10 @@ def ebf_brace_checks(m, model_data, cfg):
         p = _props(m)
     except KeyError as e:
         return [_na("brace_section", clause="IS 18168:2023 12.3.4", cite="section", member=m.get("id"), reason=str(e))]
-    out.append(material_gate(m, clause="IS 18168:2023 5.2", props=p))
+    if design_edition(cfg) == "2026":
+        out.append(material_gate(m, clause="5.2", props=p, cfg=cfg, system="EBF"))
+    else:
+        out.append(material_gate(m, clause="IS 18168:2023 5.2", props=p))
     fy, fu = _fy(m, p)
     if not fy:
         return out + [_na("brace_fy", clause="IS 18168:2023 12.3.4.5", cite="fy from grade", member=m["id"],
@@ -580,17 +698,23 @@ def ebf_brace_checks(m, model_data, cfg):
 def brace_connection_checks(system, m, conn, model_data, cfg):
     sysn = normalize_system(system)
     out = []
+    fourth = design_edition(cfg) == "2026"
     pre = "12.7.3" if sysn == "OCBF" else "12.8.3"
     if sysn == "EBF":
         # IS 800 12.9 -> specialist literature; the connection limit states are IS 800 Section 10 / 6.4.1 at the
         # IS 18168 12.3.2.2 / 5.5(d) force (brace_connection_force), gusset rules as for SCBF (engineering practice)
         pre = "12.8.3 (as EBF practice; IS 18168 12.3.4.6)"
+    cl = "IS 800:2007 " + pre
+    if fourth:
+        cl = {"OCBF": "IS 800:2026 18.7.3", "SCBF": "IS 18168:2023 10.4",
+              "EBF": "IS 18168:2023 12.3.4.6"}[sysn]
     if conn is None:
-        return [_na("brace_connection", clause="IS 800:2007 " + pre, cite="brace end connection", member=m["id"],
+        return [_na("brace_connection", clause=cl, cite="brace end connection", member=m["id"],
                     reason="no connection data for brace")]
     dem = brace_connection_force(system, m, model_data, conn=conn, cfg=cfg)
     if not dem["found"]:
-        return [_na("brace_connection_force", clause="IS 800:2007 %s.1" % pre, cite="connection force",
+        cl = "IS 18168:2023 12.3.2.2" if fourth and sysn == "EBF" else cl + ".1"
+        return [_na("brace_connection_force", clause=cl, cite="connection force",
                     member=m["id"], reason=dem["reason"])]
     D = dem["demand_N"]
     out.append(_chk("brace_connection_force", D, None, clause=dem["clause"], cite=dem["cite"], member=m["id"],
@@ -647,10 +771,14 @@ def brace_connection_checks(system, m, conn, model_data, cfg):
                    member=m["id"], reason="gusset t / Whitmore geometry missing"))
     # 12.x.3.4 gusset out-of-plane buckling: compression = brace buckling strength (IS 18168:2023 10.4.2 wording)
     p = _props(m)
-    fy, _ = _fy(m, p)
+    fy, _ = _fy(m, p, cfg)
     KLz_, KLy_, _, _ = _per_axis_KL(m, p)             # H07: brace buckling strength with its own K per axis
-    comp = I8.compression_capacity(p, fy, KLz_mm=KLz_, KLy_mm=KLy_, process=m.get("process")) \
+    comp = _compression(m, p, fy, KLz_, KLy_, cfg) \
         if (fy and m.get("L_mm")) else {"found": False}
+    if fourth and sysn == "SCBF":
+        out.append(_minimum_check("brace_connection_compression", conn.get("compression_capacity_N"),
+                                  comp.get("Pd_N"), "IS 18168:2023 10.4.2", m["id"],
+                                  "Available compression resistance of the joint versus the brace buckling resistance (N)."))
     if wm.get("found") and comp.get("found"):
         gb = C.whitmore_buckling(whitmore_width_mm=wm["whitmore_width_mm"], t_gusset_mm=gus.get("t_mm"),
                                  fy_MPa=fyg, L_unbraced_mm=gus.get("L_unbraced_mm"), K=gus.get("K"))
@@ -676,25 +804,83 @@ def brace_connection_checks(system, m, conn, model_data, cfg):
                              "brace connection must be fully restrained"))
     elif fy:
         axis = "y" if (p.get("ry") or 1e9) <= (p.get("rx") or 1e9) else "z"
+        if fourth and KLz_ and KLy_:
+            axis = "y" if KLy_ / p["ry"] >= KLz_ / p["rx"] else "z"
         Zp = p["Zy"] if axis == "y" else p["Zx"]
         Mdem = 1.2 * Zp * fy
         cap = conn.get("moment_capacity_Nmm")
         cl = "IS 800:2007 %s.3" % pre
-        out.append(_chk("brace_conn_1p2Mp", Mdem, cap, clause=cl, member=m["id"],
-                        cite="connection moment of 1.2 x full plastic moment of the brace about the buckling axis",
+        if fourth:
+            cl = "IS 800:2026 18.7.3.3" if sysn == "OCBF" else "IS 18168:2023 10.4.3(a)"
+            if sysn == "SCBF":
+                Mdem = 1.1 * _ry(m, p)[0] * Zp * fy
+        description = ("1.1 Ry fy Zp about the critical buckling axis." if fourth and sysn == "SCBF" else
+                       "1.2 Mp about the critical buckling axis.")
+        out.append(_chk("brace_conn_1p2Mp", Mdem, cap, clause=cl, member=m["id"], cite=description,
                         axis=axis, capacity_cite=conn.get("moment_capacity_cite")) if cap else
                    _chk("brace_conn_1p2Mp", Mdem, None, clause=cl, member=m["id"], ok=None,
-                        cite="1.2 Mp brace-end moment", reason="connection moment capacity not declared"))
+                        cite="brace-end moment", reason="connection moment capacity not declared"))
+        if fourth:
+            if sysn == "OCBF":
+                rotation = conn.get("rotation_capacity_rad")
+                out.append(_minimum_check("brace_connection_rotation", rotation, 0.02, cl, m["id"],
+                                          "Rotation capacity at the required brace-end moment (rad)."))
+            else:
+                rotation = conn.get("buckling_rotation_demand_rad")
+                out.append(_minimum_check("brace_connection_rotation", conn.get("rotation_capacity_rad"), rotation,
+                                          "IS 18168:2023 10.4.3(b)", m["id"],
+                                          "Rotation capacity and demand under brace buckling (rad)."))
     # 12.4.x gates
-    out.append(dict(C.cjp_weld_gate(conn.get("weld_type"), location=conn.get("kind", "brace_end"),
-                                    eor_exception=(cfg or {}).get("eor_weld_exception")), id="12.4.2_weld_type",
-                    member=m["id"]))
-    if b:
-        out.append(dict(C.hsfg_gate(conn.get("bolt_type")), id="12.4.1_bolt_type", member=m["id"]))
-    if b and w:
+    bolted = bool(b or (fourth and conn.get("bolt_type")))
+    if not fourth or w or conn.get("weld_type") or not bolted:
+        out.append(dict(C.cjp_weld_gate(conn.get("weld_type"), location=conn.get("kind", "brace_end"),
+                                        eor_exception=None if fourth else (cfg or {}).get("eor_weld_exception")), id="12.4.2_weld_type",
+                        member=m["id"]))
+    if bolted:
+        out.append(_critical_bolts(conn, m["id"], True) if fourth else
+                   dict(C.hsfg_gate(conn.get("bolt_type")), id="12.4.1_bolt_type", member=m["id"]))
+    if bolted and w:
         out.append(dict(C.no_load_sharing_gate(conn.get("bolts_and_welds_share")), id="12.4.3_no_load_sharing",
                         member=m["id"]))
     return out
+
+
+def _minimum_check(check_id, capacity, required, clause, member, cite):
+    capacity, required = _finite_input(capacity), _finite_input(required)
+    valid = capacity is not None and required is not None and capacity >= 0 and required >= 0
+    return _chk(check_id, capacity, required, member=member, clause=clause, cite=cite, sense=">=",
+                ok=(capacity >= required) if valid else None,
+                dc=(required / capacity) if valid and capacity > 0 else None)
+
+
+def _moment_frame_class_ok(category, member, require_plastic_at_hinges):
+    if not category:
+        return None
+    if category == "compact" and require_plastic_at_hinges:
+        hinge = member.get("potential_plastic_hinge")
+        return not hinge if isinstance(hinge, bool) else None
+    return category in ("plastic", "compact")
+
+
+def _critical_bolts(connection, member, critical):
+    clause = "IS 800:2026 18.4.1"
+    cite = "Bolt qualification in a seismic critical zone."
+    if critical is False:
+        return _chk("12.4.1_bolt_type", None, None, member=member, clause=clause, cite=cite, dc=None,
+                    ok=True, not_applicable=True, reason="Connection lies outside the critical zone.")
+    if not isinstance(critical, bool):
+        return _na("12.4.1_bolt_type", member=member, clause=clause, cite=cite,
+                   reason="Declare the critical zone or the distance from peak moment and the member depth.")
+    kind = str(connection.get("bolt_type") or "").lower().replace("-", " ").replace("_", " ")
+    if "turned" in kind and "fitted" in kind:
+        ok = True
+    elif "hsfg" in kind or "friction grip" in kind:
+        tensioned = connection.get("fully_tensioned", (connection.get("bolts") or {}).get("fully_tensioned"))
+        ok = tensioned if isinstance(tensioned, bool) else (True if kind.startswith("fully tensioned ") else None)
+    else:
+        ok = False if kind else None
+    return _chk("12.4.1_bolt_type", connection.get("bolt_type"), "fully tensioned HSFG or turned and fitted",
+                member=member, clause=clause, cite=cite, dc=None, ok=ok)
 
 
 def tension_share_checks(system, model_data):
@@ -743,7 +929,7 @@ def column_checks(system, model_data, cfg):
             out.append(_na("column_section", clause="IS 800:2007 12.5", cite="section", member=m.get("id"),
                            reason=str(e)))
             continue
-        fy, _ = _fy(m, p)
+        fy, _ = _fy(m, p, cfg)
         # D-T11 (Section 12 gates, 2026-11-06): the class gates in the hinge state of each earthquake combination the
         # column carries (the Table 4 EL rows and the 12.2.3 rows, 'generally' web rows with its N); the governing
         # record is reported
@@ -758,11 +944,11 @@ def column_checks(system, model_data, cfg):
             out.append(_chk("smf_column_class", sc["section_class"], "plastic or compact",
                             clause="IS 800:2007 12.11.3.1", member=m["id"],
                             cite="beam and column sections plastic or compact (plastic at hinge locations)",
-                            ok=(sc["section_class"] in ("plastic", "compact")) if sc["section_class"] else None, **bas))
+                            ok=_moment_frame_class_ok(sc["section_class"], m, design_edition(cfg) == "2026"), **bas))
         if sysn == "SMF":
             f1223_all = [f for f in _forces(model_data, m["id"]) if f.get("family") == "12.2.3"]
             if f1223_all and fy and m.get("L_mm"):
-                mc = I8.member_check_is800(dict(m), f1223_all)
+                mc = I8.member_check_is800(dict(m), f1223_all, **({"cfg": cfg} if design_edition(cfg) == "2026" else {}))
                 # RR-BUG-5: the 9.3.2.2 buckling interaction, not the Table 3 slenderness ratio (checked on the member)
                 dci = mc.get("interaction_dc", mc.get("dc"))
                 out.append(_chk("12.11.3.4_out_of_plane_12.2.3", dci, 1.0, clause="IS 800:2007 12.11.3.4",
@@ -786,9 +972,12 @@ def column_checks(system, model_data, cfg):
         # Ly_mm), so the Section 12 / IS 18168 7.2 slenderness and the member check use one unbraced length
         KLz_ = (m.get("Kz") or 1.0) * float(m.get("Lz_mm") or m["L_mm"])
         KLy_ = (m.get("Ky") or 1.0) * float(m.get("Ly_mm") or m["L_mm"])
-        comp = I8.compression_capacity(p, fy, KLz_mm=KLz_, KLy_mm=KLy_, process=m.get("process"))
+        comp = _compression(m, p, fy, KLz_, KLy_, cfg)
         if m.get("buckling_section") and comp.get("found"):
-            comp = I8.peb_buckling_section(comp, p, m["buckling_section"], fy, KLz_, KLy_, process=m.get("process"))
+            if design_edition(cfg) == "2026":
+                comp = {"found": False, "note": "Tapered column buckling requires a separate fourth-revision analysis."}
+            else:
+                comp = I8.peb_buckling_section(comp, p, m["buckling_section"], fy, KLz_, KLy_, process=m.get("process"))
         a18 = is18168_status(sysn, cfg)
         if a18["applies"] and comp.get("found"):
             # IS 18168 7.2 (alone: IS 800 Table 3 gives 180 for the same member) -> cite IS 18168
@@ -868,10 +1057,12 @@ def base_checks(system, model_data, cfg):
     - governing case ordered (fails, not evaluated, dc); per_case records the moments actually checked."""
     out = []
     sysn = normalize_system(system)
+    fourth = design_edition(cfg) == "2026"
+    base_clause = "IS 800:2026 18.12" if fourth else "IS 800:2007 12.12"
     cols = {m["id"]: m for m in (model_data.get("members") or []) if m.get("role") == "column"}
     bases = model_data.get("bases") or []
     if not bases:
-        return [_na("12.12_bases", clause="IS 800:2007 12.12", cite="column bases 1.2 Mp / 1.2 Vd",
+        return [_na("12.12_bases", clause=base_clause, cite="column bases 1.2 Mp / 1.2 Vd",
                     reason="no base data")]
     for b in bases:
         m = cols.get(b.get("column_member_id"))
@@ -879,16 +1070,20 @@ def base_checks(system, model_data, cfg):
             continue
         sfrs = bool(m.get("sfrs", True))
         p = _props(m)
-        fy, _ = _fy(m, p)
+        fy, _ = _fy(m, p, cfg)
         import inspect as _insp
         _allowed = set(_insp.signature(C.base_plate_design).parameters) | {"load_cases", "Hc_mm"}
         geo = {k: v for k, v in b.items() if k in _allowed and k not in ("sfrs_fixed_base", "col_Zp_mm3", "col_fy_MPa",
                                                                        "col_Vd_N", "sfrs_moment_factor", "col_A_mm2")}
+        if fourth:
+            # This describes the base throughout the job, including its gravity load cases.
+            geo.update(is800_edition="2026",
+                       transfers_earthquake=bool(b.get("transfers_earthquake") or (sfrs and not model_data.get("no_seismic"))))
         embedded = str(b.get("type") or "").lower() == "embedded"         # X03: socket base, EOR capacity
         need = (() if embedded else ("B_mm", "L_mm", "t_plate_mm", "fy_plate_MPa", "fck_MPa")) + \
             (() if geo.get("load_cases") else ("P_N",))
         if not all(geo.get(k) is not None for k in need):
-            out.append(_na("12.12_base", clause="IS 800:2007 12.12 / 7.4", cite="base plate + anchors",
+            out.append(_na("12.12_base", clause=base_clause, cite="base plate + anchors",
                            member=b.get("id"), reason="base geometry/forces missing: %s" %
                            [k for k in need if geo.get(k) is None]))
             continue
@@ -906,7 +1101,16 @@ def base_checks(system, model_data, cfg):
         use18 = bool(sfrs and a18["applies"] and fy)
         ry, ry_note = _ry(m, p) if use18 else (None, None)
         mfac = max(1.2, 1.1 * ry) if (fixed and use18) else 1.2
-        if not sfrs:
+        if fourth:
+            cl = "IS 800:2026 14.4" + (", 18.12" if sfrs else "")
+            ct = "Column base bearing, plate and anchors under biaxial loads."
+            if sfrs:
+                ct += " Shear is at least 1.2 times the column shear resistance."
+            if fixed:
+                ct += " Moment is at least 1.2 times the full column plastic moment."
+            if use18:
+                cl += " + IS 18168:2023 " + ("9.3" if fixed else "9.4")
+        elif not sfrs:
             cl, ct = "IS 800:2007 7.4 / 10.3", "gravity column base: bearing 0.6 fck, anchors, plate (7.4); P, Mz, My per case"
         else:
             cl = "IS 800:2007 12.12 / 7.4 / 10.3"
@@ -927,7 +1131,7 @@ def base_checks(system, model_data, cfg):
         ct += "; frame axes %s" % sorted(axes)
         if embedded:
             ct += "; embedded/socket base checked against the EOR capacity record (source + cite, VERIFY)"
-        elif b.get("stiffeners"):
+        elif b.get("stiffeners") and not fourth:
             ct += "; gusseted base (IS 800 7.4.2): plate panels by the strip method (EOR method, VERIFY), gussets, welds"
         cases = geo.pop("load_cases", None) or [{"combo": "declared", "P_N": geo.get("P_N"),
                                                  "M_Nmm": geo.get("M_Nmm", 0.0), "V_N": geo.get("V_N", 0.0),
@@ -952,20 +1156,27 @@ def base_checks(system, model_data, cfg):
                 vmin12 = max([1.2 * Vd[ax] for ax in axes if Vd.get(ax)] or [0.0])
                 # PEB-LEVERS: base_shear_key 'analysis' -- the case's own (factored) base shear, no 1.2 Vd floor
                 import peb_levers as _PL
-                _bnote = _PL.base_shear_note(cfg)
+                _bnote = None if fourth else _PL.base_shear_note(cfg)
                 if _bnote:
                     vmin12 = 0.0
                 # PEB-LEVERS: end
-                if fixed and seismic:
+                if fixed and (seismic or fourth):
                     subs = []
                     for ax in sorted(axes):
                         Mpc, n, mform = mpc_9_3_1_2(p, fy, P, ax, welded=m.get("welded"))
                         Mcap = mfac * Mpc
+                        moment_basis = "%.2f x Mpc about %s (n = P/Py = %.3f, %s)" % (mfac, ax, n, mform)
+                        if fourth:
+                            full = 1.2 * p["Zx" if ax == "z" else "Zy"] * fy
+                            Mcap = max(full, 1.1 * ry * Mpc) if use18 else full
+                            moment_basis = "Full column plastic capacity about %s, multiplied by 1.2." % ax
+                            if use18:
+                                moment_basis += " Also checked against 1.1 Ry Mpc under the concurrent axial load."
                         Vcap = (2.2 * ry * Mpc / Hc) if (use18 and Hc) else 0.0
                         mz, my = (max(Mz0, Mcap), My0) if ax == "z" else (Mz0, max(My0, Mcap))
                         subs.append((ax, mz, my, max(V0, vmin12, Vcap),
-                                     [("12.12.1_moment_demand", Mcap, "IS 800:2007 12.12.1" + (" + IS 18168:2023 9.3" if use18 else ""),
-                                       "%.2f x Mpc about %s (n = P/Py = %.3f, %s)" % (mfac, ax, n, mform))]
+                                     [("12.12.1_moment_demand", Mcap, base_clause + ".1" + (" + IS 18168:2023 9.3" if use18 else ""),
+                                       moment_basis)]
                                      + ([("is18168_9_3_shear_demand", Vcap, "IS 18168:2023 9.3", "2.2 Ry Mpc/Hc")] if Vcap else [])))
                 elif not fixed and use18:
                     subs = []
@@ -980,7 +1191,7 @@ def base_checks(system, model_data, cfg):
                 else:
                     subs = [(None, Mz0, My0, max(V0, vmin12), [])]
                 for sub in subs:
-                    sub[4].append(("12.12.2_shear_demand", vmin12, "IS 800:2007 12.12.2",
+                    sub[4].append(("12.12.2_shear_demand", vmin12, base_clause + ".2",
                                    _bnote or                     # PEB-LEVERS: base_shear_key 'analysis'
                                    "full shear under the case or 1.2 x column shear capacity, whichever is higher "
                                    "(owner ruling O1: literal, pinned braced-frame bases included)"))
@@ -1131,12 +1342,16 @@ def _jm(model_data, x):
     return m
 
 
-def scwb_joint(joint, model_data):
+def scwb_joint(joint, model_data, *, ordinary=False):
     """12.11.3.2 sum(Mpc)/sum(Mpb) >= 1.2 at one joint, columns above/below with the axis in the frame plane and
     Mpc reduced for the joint column axial load (12.2.3 family when present, else the Table 4 maximum)."""
     cols, beams = joint.get("columns") or [], joint.get("beams") or []
+    fourth = design_edition(model_data) == "2026"
+    clause = ("IS 800:2026 18.10.4.2" if ordinary else "IS 800:2026 18.11.3.2") if fourth else "IS 800:2007 12.11.3.2"
+    check_id = "omf_column_beam_strength" if ordinary else "12.11.3.2_SCWB"
+    minimum = 1.0 if ordinary else 1.2
     if not cols or not beams:
-        return _na("12.11.3.2_SCWB", clause="IS 800:2007 12.11.3.2", cite="sum Mpc / sum Mpb >= 1.2",
+        return _na(check_id, clause=clause, cite="Sum of column-to-beam moment strengths at the joint.",
                    member=joint.get("id"), reason="joint has no columns or beams")
     sMpc, terms_c = 0.0, []
     for c in cols:
@@ -1144,13 +1359,19 @@ def scwb_joint(joint, model_data):
         p = _props(m)
         fy, _ = _fy(m, p)
         if not fy:
-            return _na("12.11.3.2_SCWB", clause="IS 800:2007 12.11.3.2", cite="SCWB", member=joint.get("id"),
+            return _na(check_id, clause=clause, cite="SCWB", member=joint.get("id"),
                        reason="column grade not resolved")
         axis = "z" if (m.get("major_axis_plane") in (None, joint.get("frame_dir"))) else "y"
         fs = _forces(model_data, m["id"])
         f1223 = [f.get("P_N", 0.0) for f in fs if f.get("family") == "12.2.3"]
         P = c.get("P_N") if c.get("P_N") is not None else (max(f1223) if f1223 else max([f.get("P_N", 0.0) for f in fs] + [0.0]))
-        Mpc, n = _mpc_reduced(p, fy, P, axis)
+        if fourth:
+            if p.get("section_type") not in ("I", "box", "RHS", "CHS") or (not fs and c.get("P_N") is None):
+                return _na(check_id, clause=clause, cite="Column axial force and section reduction for the frame axis.",
+                           member=m.get("id"), reason="A verified section and concurrent column force are required.")
+            Mpc, n, _ = mpc_9_3_1_2(p, fy, P, axis, welded=m.get("welded"))
+        else:
+            Mpc, n = _mpc_reduced(p, fy, P, axis)
         sMpc += Mpc
         terms_c.append({"member": m["id"], "section": m["section"], "axis": axis, "P_N": P, "n": n, "Mpc_Nmm": Mpc})
     sMpb, terms_b = 0.0, []
@@ -1158,13 +1379,18 @@ def scwb_joint(joint, model_data):
         m = _jm(model_data, b)
         p = _props(m)
         fy, _ = _fy(m, p)
+        if not fy:
+            return _na(check_id, clause=clause, cite="Sum of beam strengths.", member=m.get("id"),
+                       reason="Beam grade not resolved.")
         Mpb = p["Zx"] * fy
         sMpb += Mpb
         terms_b.append({"member": m["id"], "section": m["section"], "Mpb_Nmm": Mpb})
     ratio = sMpc / sMpb
-    return _chk("12.11.3.2_SCWB", ratio, 1.2, clause="IS 800:2007 12.11.3.2", member=joint.get("id"),
-                cite="sum Mpc (above + below, axial-reduced per 9.3.1.2) / sum Mpb >= 1.2", dc=1.2 / ratio,
-                ok=ratio >= 1.2, sense=">=", level=joint.get("level"), columns=terms_c, beams=terms_b)
+    return _chk(check_id, ratio, minimum, clause=clause, member=joint.get("id"),
+                cite="Column moment strengths include the axial force at the beam-column joint.",
+                dc=minimum / ratio if ratio > 0 else None,
+                ok=ratio > minimum if ordinary else ratio >= minimum, sense=">" if ordinary else ">=",
+                level=joint.get("level"), columns=terms_c, beams=terms_b)
 
 
 def scwb_joint_is18168(joint, model_data, cfg=None):
@@ -1201,8 +1427,7 @@ def scwb_joint_is18168(joint, model_data, cfg=None):
         if basis == "seismic":
             fs = [f for f in fs if (f.get("family") or "table4") == "table4" and "EQ" in str(f.get("combo") or "")]
         Pu = max([f.get("P_N", 0.0) for f in fs] + [0.0])
-        comp = I8.compression_capacity(p, fy, KLz_mm=(m.get("Kz") or 1.0) * m["L_mm"],
-                                       KLy_mm=(m.get("Ky") or 1.0) * m["L_mm"], process=m.get("process"))
+        comp = _compression(m, p, fy, (m.get("Kz") or 1.0) * m["L_mm"], (m.get("Ky") or 1.0) * m["L_mm"], cfg)
         if not comp.get("found"):
             return _na(cid, clause="IS 18168:2023 8.2", cite=I18.CITE_8_2, member=joint.get("id"),
                        reason="column Pd (7.1.2) not computed")
@@ -1236,12 +1461,14 @@ def smf_joint_checks(joint, model_data, cfg, *, system="SMF"):
     sysn = normalize_system(system)
     out = []
     conn = joint.get("connection") or {}
+    fourth = design_edition(cfg) == "2026"
+    rigidity = str(conn.get("connection_rigidity") or "").lower().replace("-", "_").replace(" ", "_")
     beams = joint.get("beams") or []
     Mp_list = []
     for b in beams:
         m = _jm(model_data, b)
         p = _props(m)
-        fy, _ = _fy(m, p)
+        fy, _ = _fy(m, p, cfg)
         if not fy:
             out.append(_na("beam_Mp", clause="IS 800:2007 12.11.2.1", cite="1.2 Mp", member=m.get("id"),
                            reason="beam grade not resolved"))
@@ -1251,20 +1478,26 @@ def smf_joint_checks(joint, model_data, cfg, *, system="SMF"):
         if sysn == "SMF":
             out.append(material_gate(m, clause="12.11.1", props=p, cfg=cfg, system=sysn))
             # D-T11 (Section 12 gates, 2026-11-06): in the hinge state of each of the beam's earthquake combinations
-            sc, bas = table2_class_by_combination(m, p, fy, model_data)
+            sc, bas = table2_class_by_combination(m, p, fy, model_data, cfg=cfg)
             out.append(_chk("smf_beam_class", sc["section_class"], "plastic (hinge) / compact",
                             clause="IS 800:2007 12.11.3.1", cite="plastic or compact; plastic at hinge locations",
-                            member=m["id"], ok=(sc["section_class"] in ("plastic", "compact")) if sc["section_class"]
-                            else None, **bas))
+                            member=m["id"], ok=_moment_frame_class_ok(sc["section_class"], m, fourth), **bas))
         Mdem = 1.2 * Mp
         cl = "IS 800:2007 12.11.2.1" if sysn == "SMF" else "IS 800:2007 12.10.2.1"
-        if sysn == "OMF" and conn.get("max_deliverable_moment_Nmm"):
+        if fourth:
+            cl = "IS 800:2026 18.11.2.1" if sysn == "SMF" else "IS 800:2026 18.10.4.1"
+            if sysn == "OMF":
+                Mdem = (0.5 if rigidity == "semi_rigid" else 1.2) * Mp
+                transfer = _finite_input(conn.get("max_deliverable_moment_Nmm"))
+                if transfer is not None and transfer > 0:
+                    Mdem = min(Mdem, transfer if rigidity == "semi_rigid" else 1.2 * transfer)
+        elif sysn == "OMF" and conn.get("max_deliverable_moment_Nmm"):
             Mdem = min(Mdem, float(conn["max_deliverable_moment_Nmm"]))
         if sysn == "SMF" and b.get("rbs"):
             Mdem = max(Mdem, 0.8 * Mp)
         cap = conn.get("moment_capacity_Nmm")
         out.append(_chk("connection_moment", Mdem, cap, clause=cl, member=m["id"],
-                        cite="beam-to-column connection for 1.2 x full plastic moment of the beam",
+                        cite="beam-to-column moment demand for the selected connection rigidity",
                         capacity_cite=conn.get("cite")) if cap else
                    _chk("connection_moment", Mdem, None, clause=cl, member=m["id"], ok=None,
                         cite="1.2 Mp beam", reason="connection moment capacity not declared"))
@@ -1283,6 +1516,20 @@ def smf_joint_checks(joint, model_data, cfg, *, system="SMF"):
         else:
             out.append(_na("connection_shear", clause=vcl, cite="1.2DL+0.5LL + 2 Mconn/L'", member=m["id"],
                            reason="L_clear_mm / V_gravity_N missing"))
+    if fourth:
+        acceptable = ("rigid", "fully_restrained") if sysn == "SMF" else ("rigid", "fully_restrained", "semi_rigid")
+        ref = "IS 800:2026 18.11.2.1" if sysn == "SMF" else "IS 800:2026 18.10.4.1"
+        out.append(_chk("joint_rigidity", rigidity or None, " / ".join(acceptable), member=joint.get("id"),
+                        clause=ref, cite="Joint classification under Annex F.", dc=None,
+                        ok=rigidity in acceptable if rigidity else None))
+        if sysn == "OMF" and rigidity == "semi_rigid":
+            theta = _finite_input(conn.get("rotation_at_design_moment_rad"))
+            out.append(_chk("omf_rotation_at_moment", theta, 0.01, member=joint.get("id"), clause=ref,
+                            cite="Rotation at the design moment (rad).", ok=0 <= theta <= 0.01 if theta is not None else None))
+            accounted = conn.get("semi_rigid_in_analysis")
+            out.append(_chk("omf_joint_stiffness", accounted, True, member=joint.get("id"), clause=ref,
+                            cite="Frame stability analysis includes the joint stiffness and strength.",
+                            dc=None, ok=accounted if isinstance(accounted, bool) else None))
     # panel zone (strong-axis joints)
     cols = joint.get("columns") or []
     below = next((c for c in cols if c.get("position") == "below"), cols[0] if cols else None)
@@ -1334,6 +1581,8 @@ def smf_joint_checks(joint, model_data, cfg, *, system="SMF"):
             out.append(scwb_joint_is18168(joint, model_data, cfg))
     else:
         typ = str(conn.get("type") or "").lower()
+        if fourth:
+            out.append(scwb_joint(joint, model_data, ordinary=True))
         if "weld" in typ:
             tcp, tfb = joint.get("continuity_plate_t_mm"), (Mp_list[0][2]["tf"] if Mp_list else None)
             # provided-vs-required row: D/C = required / provided (dc=None would form provided / required, WP6-fix)
@@ -1342,11 +1591,25 @@ def smf_joint_checks(joint, model_data, cfg, *, system="SMF"):
                             member=joint.get("id"), cite="continuity plates t >= beam flange t (rigid welded)",
                             ok=None if (tcp is None or tfb is None) else tcp >= tfb, dc=dc_cp, sense=">="))
     if conn:
-        out.append(dict(C.cjp_weld_gate(conn.get("weld_type"), location="beam_column",
-                                        eor_exception=(cfg or {}).get("eor_weld_exception")),
-                        id="12.4.2_weld_type", member=joint.get("id")))
-        if conn.get("bolt_type") is not None or conn.get("bolts"):
-            out.append(dict(C.hsfg_gate(conn.get("bolt_type")), id="12.4.1_bolt_type", member=joint.get("id")))
+        has_bolts = conn.get("bolt_type") is not None or conn.get("bolts")
+        has_welds = bool(conn.get("weld_type") or conn.get("welds") or conn.get("welds_cjp"))
+        if not fourth or has_welds or not has_bolts:
+            out.append(dict(C.cjp_weld_gate(conn.get("weld_type"), location="beam_column",
+                                            eor_exception=None if fourth else (cfg or {}).get("eor_weld_exception")),
+                            id="12.4.2_weld_type", member=joint.get("id")))
+        if has_bolts:
+            if fourth:
+                critical = conn.get("critical_zone")
+                distance = _finite_input(conn.get("distance_from_max_moment_mm"))
+                depth = _finite_input(conn.get("member_depth_mm"))
+                if distance is not None and depth is not None and distance >= 0 and depth > 0:
+                    critical = distance <= 2 * depth
+                out.append(_critical_bolts(conn, joint.get("id"), critical))
+                if has_welds:
+                    out.append(dict(C.no_load_sharing_gate(conn.get("bolts_and_welds_share")),
+                                    id="12.4.3_no_load_sharing", member=joint.get("id")))
+            else:
+                out.append(dict(C.hsfg_gate(conn.get("bolt_type")), id="12.4.1_bolt_type", member=joint.get("id")))
     else:
         out.append(_na("beam_column_connection", clause="IS 800:2007 12.11.2 / 12.10.2", cite="connection data",
                        member=joint.get("id"), reason="no connection declared at joint"))
@@ -1421,6 +1684,8 @@ def ebf_link_checks(link, model_data=None, cfg=None):
     key, q = I8.parse_is2062_grade(link.get("grade"))
     fy = link.get("fy_MPa") or (I8.fy_is2062(link["grade"], I8.governing_thickness_mm(p)) if key in I8.IS2062_TABLE3
                                  else None)
+    if design_edition(cfg) == "2026":
+        fy, _ = _fy(link, p, cfg)
     Ry = IS18168_RY.get(key) if q in ("B0", "C") else (1.4 if link.get("other_steel_5_2b") else None)
     if not fy:
         out.append(_na("link_material", clause="IS 18168:2023 5.2", cite="IS 2062 E250-E350 (B0 or C)", member=lid,
@@ -1534,8 +1799,7 @@ def ebf_capacity_protected_checks(link_result, model_data, link):
                                cite="capacity-protected axial", reason="P_EL_N split / fy / L missing"))
                 continue
             Preq = max(f.get("P_N", 0.0) - f["P_EL_N"] + amp * f["P_EL_N"] for f in fs)
-            comp = I8.compression_capacity(p, fy, KLz_mm=(m.get("Kz") or 1.0) * m["L_mm"],
-                                           KLy_mm=(m.get("Ky") or 1.0) * m["L_mm"], process=m.get("process"))
+            comp = _compression(m, p, fy, (m.get("Kz") or 1.0) * m["L_mm"], (m.get("Ky") or 1.0) * m["L_mm"])
             out.append(_chk("12.3.2.2_%s_axial" % role, Preq, comp.get("Pd_N"),
                             clause="IS 18168:2023 %s" % ("12.3.4.5" if role == "brace" else "12.3.2.2"), member=mid,
                             cite="axial with EL amplified to link overstrength (%.2f)" % amp)
@@ -1594,6 +1858,10 @@ def ebf_beam_column_checks(links, model_data, cfg):
         bl = [b for b in j.get("beams") or [] if b["member_id"] in beam_ids]
         mb = _member(model_data, bl[0]["member_id"])
         pb = _props(mb); fyb, _ = _fy(mb, pb)
+        if not fyb:
+            out.append(_na("12.3.4.4_connection_moment", clause="IS 18168:2023 12.3.4.4", member=j.get("id"),
+                           cite="Expected beam moment at the joint.", reason="Beam material strength unavailable."))
+            continue
         ryb, _ = _ry(mb, pb)
         Mdem = 1.1 * ryb * fyb * pb["Zx"]
         cn = j.get("connection") or {}
@@ -1619,6 +1887,10 @@ def ebf_beam_column_checks(links, model_data, cfg):
             if not mc:
                 continue
             pc = _props(mc); fyc, _ = _fy(mc, pc); ryc, _ = _ry(mc, pc)
+            if not fyc:
+                out.append(_na("12.3.4.4_column_material", clause="IS 18168:2023 12.3.4.4", member=mc.get("id"),
+                               cite="Expected column moment at the joint.", reason="Column material strength unavailable."))
+                continue
             Pu = max([abs(f.get("P_N", 0.0)) for f in _forces(model_data, mc["id"]) if f.get("family") == "table4"] + [0.0])
             Py = fyc * pc["A"]
             pupy.append(round(Pu / Py, 3))
@@ -1633,20 +1905,152 @@ def ebf_beam_column_checks(links, model_data, cfg):
     return out
 
 
+def _additional_section18_checks(model_data, components, prior):
+    checks = []
+    has_moment = any(s in ("OMF", "SMF") for s in components)
+    checked = {r.get("member") for r in prior if r["id"] in ("smf_beam_class", "smf_column_class")}
+    if has_moment:
+        for member in _members(model_data):
+            role = member.get("role")
+            if role not in ("beam", "column"):
+                continue
+            m_id = member.get("id")
+            ordinary = "OMF" in components and "SMF" not in components
+            if not ordinary and m_id in checked:
+                continue
+            check_id = "frame_member_class" if ordinary else "smf_%s_class" % role
+            clause = ("IS 800:2026 18.10.3.1" if role == "beam" else "IS 800:2026 18.10.3.2") if ordinary else "IS 800:2026 18.11.3.1"
+            try:
+                props = _props(member)
+            except (KeyError, ValueError):
+                checks.append(_na(check_id, clause=clause, member=m_id, cite="Frame member section class.",
+                                  reason="Section properties could not be resolved."))
+                continue
+            fy, _ = _fy(member, props)
+            if not fy:
+                checks.append(_na(check_id, clause=clause, member=m_id, cite="Frame member section class.",
+                                  reason="The steel grade could not be resolved."))
+                continue
+            section, basis = table2_class_by_combination(member, props, fy, model_data)
+            category = section.get("section_class")
+            ok = _moment_frame_class_ok(category, member, require_plastic_at_hinges=not ordinary)
+            checks.append(_chk(check_id, category, "plastic or compact" if ordinary else
+                               "plastic at a potential hinge; otherwise plastic or compact", member=m_id,
+                               clause=clause, cite="Section class in the seismic force combinations.",
+                               dc=None, ok=ok, **basis))
+    if any(s in ("OCBF", "SCBF", "EBF") for s in components):
+        for joint in model_data.get("joints") or []:
+            connection = joint.get("connection") or {}
+            if not (connection.get("bolts") or connection.get("bolt_type")):
+                continue
+            braced_joint = joint.get("braced_frame") if has_moment else True
+            if braced_joint:
+                checks.append(_critical_bolts(connection, joint.get("id"), True))
+    return checks
+
+
+def _section18_sources(checks, braced, moment):
+    """Record the fourth-revision clauses independently verified for these checks.
+
+    Retain original provenance on supplementary design methods and keep their review open.
+    Existing result IDs are also used by the reports and autosizer.
+    """
+    references = {
+        "12.2.3_combinations": ("18.2.3", "Amplified earthquake combinations for the designated checks."),
+        "12.4.2_weld_type": ("18.4.2", "CJP butt welds in seismic frames; column splice exceptions under 18.5.2."),
+        "12.4.3_no_load_sharing": ("18.4.3", "Bolts and welds sharing a faying surface have separate load paths."),
+        "scbf_column_plastic": ("18.8.4.1", "SCBF column plasticity under Table 2."),
+        "smf_column_class": ("18.11.3.1", "SMF column classification under Table 2."),
+        "smf_beam_class": ("18.11.3.1", "SMF beam classification under Table 2."),
+        "12.11.3.4_out_of_plane_12.2.3": ("18.11.3.4", "Out-of-plane stability under the amplified earthquake combinations."),
+        "12.11.3.3_column_lateral_support": ("18.11.3.3", "Lateral support at the beam flange levels."),
+        "12.5.1_column": ("18.5.1", "Column axial force compared with design compression strength."),
+        "12.5.1_trigger": ("18.5.1", "Column compression ratio for the amplified-load check."),
+        "12.5.1.1_column_compression": ("18.5.1.1–18.5.1.2", "Amplified column compression with the declared transfer limit."),
+        "12.5.1.1_column_tension": ("18.5.1.1", "Column axial tension under the amplified earthquake combinations."),
+        "12.5.1.1_column_12.2.3": ("18.5.1.1", "Axial demand from the amplified combinations."),
+        "12.11.2.5_continuity_plates": ("18.11.2.5", "Continuity plates at strong-axis welded joints."),
+        "12.10.2.5_continuity_plates": ("18.10.4.1(e)", "Thickness of continuity plates in a fully welded rigid joint."),
+        "connection_shear": ("18.10.4.1(d)" if moment == "OMF" else "18.11.2.2",
+                             "Gravity end shear with the shear from the connection design moments."),
+    }
+    if braced in ("SCBF", "OCBF"):
+        ordinary = braced == "OCBF"
+        references.update({
+            "brace_configuration": ("18.7.1.2" if ordinary else "18.8.1.2", "Seismic brace configuration."),
+            "brace_compression": ("18.7.2.2" if ordinary else "18.8.2.3", "Brace compression resistance under the design combinations."),
+            "brace_not_slender": ("18.7.2.4", "Ordinary brace section classification."),
+            "brace_plastic": ("18.8.2.5", "Special brace section classification."),
+        })
+        for row in checks:
+            if row["id"] == "brace_KL_r":
+                row["clause"] = "IS 800:2026 18.7.2.1" if ordinary else "IS 18168:2023 10.2; IS 800:2026 18.8.2.2"
+                row["cite"] = "Effective slenderness about the governing brace axis."
+            elif row["id"] == "brace_connection_force" and ordinary:
+                row["clause"] = "IS 800:2026 18.7.3.1"
+            elif row["id"] == "brace_gross_yield_governs" and ordinary:
+                row["clause"] = "IS 800:2026 18.7.2.6 / 13.2–13.3"
+                row["cite"] = "Compare gross-section yielding with net-section rupture."
+    for row in checks:
+        if row["id"] in references:
+            section, description = references[row["id"]]
+            row.update(clause="IS 800:2026 " + section, cite=description)
+    outstanding = sorted({r["clause"] for r in checks if "IS 800:2007" in (r.get("clause") or "")})
+    if outstanding:
+        checks.append(_na("fourth_revision_detail_review", clause="IS 800:2026 17–18",
+                          cite="Supplementary calculations retain their original edition.",
+                          reason="Fourth-revision verification remains open for calculations labelled " + ", ".join(outstanding)))
+
+
 # ------------------------------------------------------------------------------------------ entry point
 def section12_checks(system, model_data, cfg=None):
-    """IS 800:2007 Section 12 (and IS 18168:2023 for EBF) system checks. See module docstring for inputs."""
+    """Check the selected IS 800 edition and applicable IS 18168 frame provisions."""
     cfg = cfg or {}
     model_data = model_data or {}
+    fourth = design_edition(cfg) == "2026"
+    extra_systems = []
+    if fourth:
+        from india_seismic_gates import parse_systems
+        canonical = {"steel_omrf": "OMF", "steel_smrf": "SMF", "obf": "OCBF",
+                     "sbf_concentric": "SCBF", "sbf_eccentric": "EBF"}
+        components = [c for part in str(system or "").split("+")
+                      for c in parse_systems(part, fourth_revision=True, imf_as_smrf=bool(cfg.get("imf_as_smrf")))]
+        if "nonductile" in components:
+            extra_systems.append(_na("industrial_ndf", clause="IS 800:2026 18.3.4–18.3.5 / 18.13",
+                                     cite="Industrial NDF and connection qualification, R = 1.5.",
+                                     reason="Confirm regular single-storey industrial geometry, height/span < 1, height/width ≤ 1, "
+                                            "and full connection strength (1.5 times full member strength in Zone V)."))
+        if "ordinary_ebf" in components:
+            extra_systems.append(_na("ordinary_ebf", clause="IS 800:2026 18.1.2–18.1.3, 18.3.2, 18.9.1",
+                                     cite="Ordinary eccentrically braced frame, R = 4.5.",
+                                     reason="Verify frame eligibility and specialist connection and link design for the OEBF."))
+        supported = [canonical[c] for c in components if c in canonical]
+        if supported:
+            system = "+".join(dict.fromkeys(supported))
+        elif extra_systems:
+            return {"system": system, "supported": False, "ok": None, "blocks_complete": True,
+                    "reason": extra_systems[0]["reason"], "cite": extra_systems[0]["clause"], "checks": extra_systems}
+        model_data = dict(model_data, is800_edition="2026",
+                          members=[dict(m, is800_edition="2026") for m in model_data.get("members") or []])
     sysn = normalize_system(system)
     if sysn is None:
+        if fourth:
+            clause = "IS 800:2026 18"
+            reason = "The selected seismic system is outside this implementation."
+            return {"system": system, "supported": False, "ok": None, "blocks_complete": True, "reason": reason,
+                    "cite": clause, "checks": [_na("system_basis", clause=clause, cite="System applicability.", reason=reason)]}
         return {"system": system, "supported": False, "ok": None, "reason": NO_BASIS,
                 "checks": [_na("system_basis", clause="IS 800:2007 12 / IS 1893 Table 9 / IS 18168:2023 1.3",
                                cite="supported: OCBF, SCBF, EBF (IS 18168), OMF, SMF", reason=NO_BASIS)],
                 "note": "Decision D3: BRBF, SPSW, dual, IMF and other systems have no Indian design basis."}
-    checks: List[Dict[str, Any]] = []
+    checks: List[Dict[str, Any]] = extra_systems
     advisories: List[Dict[str, Any]] = []
     comps = system_components(system) or [sysn]
+    if fourth and any(c in ("OMF", "OCBF") for c in comps):
+        checks.append(_na("ordinary_is18168_scope", clause="IS 800:2026 18.1.3 / IS 18168:2023 1.3",
+                          cite="Companion earthquake detailing for ordinary frames.",
+                          reason="Review the applicable IS 18168 provisions for the ordinary frame. Its dedicated "
+                                 "system checks cover special moment, special concentric and eccentric braced frames."))
     for cs_ in comps:
         zg = zone_gate(cs_, cfg)
         if zg:
@@ -1660,14 +2064,15 @@ def section12_checks(system, model_data, cfg=None):
                            "note": "mixed per-direction system %s: brace rules (12.7 / 12.8) for the braced bays and "
                                    "moment-frame joint rules (12.10 / 12.11) for the portal joints; column / base rules of "
                                    "the primary system %s; R = min over the components" % (" + ".join(comps), sysn)})
-    a18 = is18168_status(sysn, cfg)
+    a18 = is18168_status(system if fourth else sysn, cfg)
+    companion = system if fourth else sysn
     if a18["applies"]:
-        g = I18.system_gate(sysn, cfg.get("zone") or cfg.get("Z"), cfg.get("height_m"))
+        g = I18.system_gate(companion, cfg.get("zone") or cfg.get("Z"), cfg.get("height_m"))
         g["source"] = SRC
         checks.append(g)
         p55 = model_data.get("combos_is18168_5_5_present")
         checks.append(_chk("is18168_5_5_combinations", bool(p55), True, clause="IS 18168:2023 5.5", cite=I18.CITE_5_5,
-                           ok=bool(p55), dc=None, Omega=I18.omega(sysn)["Omega"]) if p55 is not None else
+                           ok=bool(p55), dc=None, Omega=I18.omega(companion)["Omega"]) if p55 is not None else
                       _na("is18168_5_5_combinations", clause="IS 18168:2023 5.5", cite=I18.CITE_5_5,
                           reason="not reported by the load plan"))
     # all Section 12 systems
@@ -1690,7 +2095,7 @@ def section12_checks(system, model_data, cfg=None):
     zone_r = _zone_roman(cfg.get("zone") or cfg.get("Z"))
     t2_live = bool(a18["applies"])
     if t2_live and cfg.get("is18168_table2") is False:
-        if zone_r in ("III", "IV", "V"):
+        if fourth or zone_r in ("III", "IV", "V"):
             advisories.append({"clause": "IS 18168:2023 5.3 / Table 2", "applies": True, "live": True,
                                "note": "cfg['is18168_table2'] = False ignored: IS 18168 5.3 is mandatory in Zone %s "
                                        "(the opt-out is honoured only outside Zones III-V)" % zone_r})
@@ -1726,6 +2131,10 @@ def section12_checks(system, model_data, cfg=None):
                                    cite=cite_t2))
             t2_done.add(m["id"])
     if t2_skipped:
+        if fourth:
+            checks.append(_na("companion_section_class", clause="IS 18168:2023 5.3 / Table 2",
+                              cite="Seismic member width-to-thickness limits.",
+                              reason="Section proportions require review for " + ", ".join(t2_skipped)))
         advisories.append({"clause": "IS 18168:2023 5.3 / Table 2", "applies": True,
                            "note": "no Table 2 row for these SFRS section types (not checked): %s" % ", ".join(t2_skipped)})
     if has_braces:
@@ -1811,7 +2220,7 @@ def section12_checks(system, model_data, cfg=None):
     zone = _zone_roman(cfg.get("zone") or cfg.get("Z"))
     if a18["applies"]:
         advisories.append({"clause": "IS 18168:2023 1.2 / Foreword", "applies": True, "mandatory": a18["mandatory"],
-                           "note": I18.PRECEDENCE, "live_checks": ["is18168_1_3_system", "is18168_5_5_combinations",
+                           "note": a18["note"] if fourth else I18.PRECEDENCE, "live_checks": ["is18168_1_3_system", "is18168_5_5_combinations",
                            "is18168_7_2_column_KL_r", "brace_KL_r (10.2)", "brace_connection_force (10.4.1)",
                            "is18168_8_2_SCWB", "12.12_base (9.3/9.4)", "EBF links (11, 12.3)",
                            "is18168_table2 (5.3)", "column splices (7.5, 12.2.4.6 / 12.3.4.7)"],
@@ -1823,6 +2232,9 @@ def section12_checks(system, model_data, cfg=None):
         advisories.append({"clause": "IS 18168:2023 1.2", "applies": False,
                            "note": "Zone II: IS 18168 optional (set cfg['apply_is18168'] to apply it); Omega "
                                    "2.5 SCBF/EBF, 3.0 SMRF (5.5) - see india_omega_is18168.resolve_omega"})
+    if fourth:
+        checks += _additional_section18_checks(model_data, comps, checks)
+        _section18_sources(checks, sys_br, sys_mf)
     oks = [c.get("ok") for c in checks]
     ok = False if any(o is False for o in oks) else (None if any(o is None for o in oks) else True)
     failing = [c for c in checks if c.get("ok") is False]
@@ -1832,4 +2244,6 @@ def section12_checks(system, model_data, cfg=None):
             "n_checks": len(checks), "n_fail": len(failing), "n_not_evaluated": len(missing),
             "checks": checks, "advisories": advisories,
             "blocks_complete": ok is not True,
-            "cite": "IS 800:2007 Section 12" + (" + IS 18168:2023 (EBF links)" if "EBF" in comps else "")}
+            "cite": ("IS 800:2026 Clause 18" if fourth else "IS 800:2007 Section 12")
+                    + (" + IS 18168:2023" if fourth and a18["applies"] else
+                       " + IS 18168:2023 (EBF links)" if "EBF" in comps else "")}

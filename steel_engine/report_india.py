@@ -1,5 +1,5 @@
 """India report mode (WP1.13 / WP2.10): the 13-chapter EOR report built from the India analysis
-(engine3d.run_india), the generated combinations and the calc package -- IS 800:2007, IS 875 Parts 1-5
+(engine3d.run_india), the generated combinations and the calc package -- the selected IS 800 edition, IS 875 Parts 1-5
 and IS 1893 (Part 1):2016 with Amendments 1 and 2 only.  Units: kN, kN-m, m, mm, MPa.
 
 report.build_report dispatches here for India jobs.  Nothing in this module falls back to a foreign
@@ -77,16 +77,32 @@ def _t(headers, rows):
     return _R()._table(headers, rows)
 
 
-def _chapter(n, status=None):
-    title, items = CHAPTERS_IN[n]
+FOURTH_REVISION_CHAPTERS = {
+    **CHAPTERS_IN,
+    1: ("Design basis & codes", ["Confirm the recorded IS 800:2026 edition and material product standards.",
+                                "Review outstanding checks in the design status."]),
+    2: ("Structural system & load path", ["Check the lateral system, response reduction factor and detailing under clause 18."]),
+    4: ("Load combinations", ["Verify the Table 4 combinations and the additional seismic cases in 18.2.3.",
+                              "Verify the notional loads, crane actions, temperature and fire actions where applicable."]),
+    6: ("Member design (IS 800:2026)", ["Review section classification in 10.8 and concurrent member actions under clauses 13–16.",
+                                       "Review effective length, compression-flange restraints and open combinations."]),
+    7: ("Stability & second-order", ["Check the required analysis method under 11.7 for each combination."]),
+    9: ("Earthquake detailing (IS 800:2026 clause 18)", ["Review the declared system and applicable IS 18168 design checks."]),
+    10: ("Connections", ["Verify each connection under clause 17 and applicable seismic provisions in clause 18."]),
+    11: ("Column bases and foundations", ["Verify support bearing, plate, anchors and seismic transfer under 14.4 and 18.12."]),
+}
+
+
+def _chapter(n, status=None, chapters=CHAPTERS_IN):
+    title, items = chapters[n]
     li = "".join(f"<li>{t}</li>" for t in items)
     extra = f" &mdash; <span class='chk-status'>{status}</span>" if status else ""
     return (f"<h2>Chapter {n} &mdash; {title}</h2>"
             f"<div class='chk'><div class='chk-h'>Reviewer acceptance items{extra}</div><ul>{li}</ul></div>")
 
 
-def _toc():
-    rows = "".join(f"<li><b>Chapter {n}</b> &mdash; {CHAPTERS_IN[n][0]}</li>" for n in range(1, 14))
+def _toc(chapters=CHAPTERS_IN):
+    rows = "".join(f"<li><b>Chapter {n}</b> &mdash; {chapters[n][0]}</li>" for n in range(1, 14))
     return ("<h2>Report structure &mdash; checking engineer's review checklist</h2><p>One chapter per checklist section. "
             "Appendix A: member checks by group; Appendix B: combinations; Appendix C: activity log.</p>"
             "<ol class='toc'>" + rows + "</ol>")
@@ -169,6 +185,9 @@ def _codes_table(cfg, pkg):
     # second wave item 16: one citation per standard (IS 875 (Part 1):2026, IS 2062 (Part 1):2025, ...); IS 18168 is
     # listed wherever its checks were evaluated, not only where cfg['apply_is18168'] is set
     rows = [list(r) for r in RS.CODE_ROWS]
+    from is800_edition import design_edition
+    if design_edition(cfg) == "2026":
+        rows[0] = ["IS 800:2026", "Member resistance and separately identified fourth-revision checks"]
     if RS.uses_is18168(cfg, pkg):
         rows.append(["IS 18168:2023", "Ductile design and detailing of steel structures (seismic)"])
     if (pkg or {}).get("peb") or cfg.get("peb_secondary"):
@@ -204,6 +223,8 @@ def _status_block(pkg):
 
 def _systems(cfg, pkg):
     import india_seismic_gates as G
+    from is800_edition import design_edition
+    fourth = design_edition(cfg) == "2026"
     ss = ((cfg.get("load_plan") or {}).get("seismic_summary") or {})
     sx, sy = cfg.get("system_x"), cfg.get("system_y")
     rx, ry_ = cfg.get("R_x"), cfg.get("R_y")
@@ -211,9 +232,9 @@ def _systems(cfg, pkg):
     _soil = _bs.get("soil")
     rows = [["Seismic force-resisting system", str(cfg.get("system") or "&mdash;") +
              ((" (X: %s, Y: %s)" % (sx or "&mdash;", sy or "&mdash;")) if (sx or sy) else "")],
-            ["System names (IS 1893 Table 9 / IS 800 Section 12)",
+            ["System names (IS 1893 Table 9 / IS 800 %s)" % ("clause 18" if fourth else "Section 12"),
              RS._e(RS.system_names("+".join(x for x in (cfg.get("system"), sx, sy) if x)) or "&mdash;")],
-            ["Response reduction factor R (IS 1893 Table 9)",
+            ["Response reduction factor R (%s)" % (G.resolve_R(cfg)["basis"] if fourth else "IS 1893 Table 9"),
              ("X %s / Y %s" % (_num(rx), _num(ry_))) if (rx is not None and ry_ is not None and rx != ry_)
              else _num(G.declared_R(cfg))],
             ["Importance factor I (IS 1893 Table 8)", _num(G.importance_of(cfg))],
@@ -509,7 +530,7 @@ def _members(pkg):
         rows.append([m.get("id"), i.get("section"), i.get("n_elements", ""), i.get("governing_combo", ""),
                      _kN(i.get("P_comp_N")), _kN(i.get("P_tens_N")), _kNm(i.get("Mz_Nmm")), _kNm(i.get("My_Nmm")),
                      _kN(i.get("V_N")), RS.kl_cell(m)] + RS.member_cells(m))
-    return ("<p>Strength ratio: the largest IS 800 member resistance / 9.3 interaction ratio over the combinations. "
+    return ("<p>Strength ratio: the largest IS 800 member resistance or interaction ratio over the combinations. "
             "Slenderness: the governing KL/r against its IS 800 Table 3 limit (ratio in brackets). Both must be at most "
             "1.0; the strength ratio is the design headline.</p>"
             + _t(["group", "section", "n", "governing combination", "P<sub>c</sub> (kN)", "P<sub>t</sub> (kN)",
@@ -530,13 +551,15 @@ def _checks_table(checks, max_rows=400):
 
 def _is800_s12_detailing(cfg, pkg):
     """Chapter 9 from calc_package.capacity_design (india_is800_s12.section12_checks)."""
+    from is800_edition import design_edition
+    chapter = "Clause 18" if design_edition(cfg) == "2026" else "Section 12"
     cap = (pkg or {}).get("capacity_design") or {}
     if cap.get("error"):
-        return f"<p class='note'><b>Section 12 checks not evaluated:</b> {cap['error']}</p>"
+        return f"<p class='note'><b>{chapter} checks not evaluated:</b> {cap['error']}</p>"
     s12 = cap.get("section12") or {}
     checks = s12.get("checks") or []
     if not checks:
-        return "<p class='note'>No Section 12 checks recorded.</p>"
+        return f"<p class='note'>No {chapter} checks recorded.</p>"
     fails = [c for c in checks if c.get("ok") is False]
     # engine checks 2 (review R3-2): a row not applicable (no_seismic: no seismic detailing applies, R2-1) is reported
     # as such, not as 'not evaluated' -- it does not block COMPLETE
@@ -687,8 +710,12 @@ def _grounding(cfg, name, pkg):
 
     def n(prefix):
         return sum(v for k, v in cols.items() if k.upper().startswith(prefix.upper()))
-    items = [("IS 800:2007 (members, connections, Section 12)", n("engineering_standards_IS800"),
-              "IS 800" in cited),
+    from is800_edition import design_edition
+    edition = design_edition(cfg)
+    is800_queries = n("engineering_standards_IS800_" + edition) + n("IS_800_" + edition)
+    if edition == "2007":
+        is800_queries += cols.get("engineering_standards_IS800", 0)
+    items = [("IS 800:" + edition, is800_queries, "IS 800:" + edition in cited),
              ("IS 875 (loads)", n("engineering_standards_IS875"), "875" in stems),
              ("IS 1893 (earthquake)", n("engineering_standards_IS1893"), "1893" in stems)]
     rows = [[lab, q, "yes" if c else "no", "grounded" if (q or c) else "<b>MISSING</b>"] for lab, q, c in items]
@@ -719,6 +746,11 @@ def _consistency(name, root, pkg):
 def build_report_india(name, root):
     R = _R()
     cfg = E.CFG[name]
+    from is800_edition import design_edition, REVIEW
+    fourth = design_edition(cfg) == "2026"
+    chapters = FOURTH_REVISION_CHAPTERS if fourth else CHAPTERS_IN
+    def chapter(n, status=None):
+        return _chapter(n, status, chapters)
     NF = len(cfg["heights"])
     pkg, pkgsrc = R._load_pkg(name, root)
     figdir = os.path.join(root, "figs"); os.makedirs(figdir, exist_ok=True)
@@ -726,7 +758,19 @@ def build_report_india(name, root):
     run = E.india_run_cached(cfg, name)
     parts = [f"<h1>{_title_name(name)} &mdash; structural analysis &amp; design report (IS 800 / IS 875 / IS 1893)</h1>",
              f"<p><b>{cfg.get('arch', '')}</b> &middot; generated {datetime.date.today()} &middot; units: kN, kN-m, "
-             "m, mm, MPa (engine N-mm)</p>", RS.framing_html(name, cfg), RS.context_html(cfg), _toc()]
+             "m, mm, MPa (engine N-mm)</p>", RS.framing_html(name, cfg), RS.context_html(cfg), _toc(chapters)]
+    if fourth:
+        parts.insert(1, "<h2>IS 800:2026 &mdash; partial fourth-revision assessment</h2><p>" + REVIEW +
+                     " Unqualified legacy clause numbers in the supporting worksheets refer to IS 800:2007.</p>")
+        if (pkg or {}).get("compression_equation_review"):
+            parts.insert(2, "<p>" + pkg["compression_equation_review"] + "</p>")
+        stability = ((pkg or {}).get("is800_2026_analysis") or {}).get("stability", {})
+        if stability:
+            rows = [[label, "%.3f" % item["ratio"], item["method"]]
+                    for label, item in stability["by_combination"].items()]
+            parts.insert(2, "<h3>Frame stability (11.7)</h3><p>Load factor ratios are missing for %d combinations.</p>" %
+                         len(stability["missing"]) + (_t(["Combination", "Buckling / ultimate factor", "Required analysis"], rows)
+                                                      if rows else ""))
     RS.write_headline(root, pkg)              # second wave H1: design/headline.json for the site build / harness
     try:
         import plot_model as PM
@@ -738,7 +782,7 @@ def build_report_india(name, root):
     _pv, _so = FW.pv_check_section(cfg, root), RS.strengthening_html(root)
     parts.append(_pv + (_so if (_pv or not _so) else "<h2>Rooftop solar PV check: strengthening</h2>" + _so))
     # 1
-    parts.append(_chapter(1))
+    parts.append(chapter(1))
     parts.append(_status_block(pkg))
     parts.append("<h3>Codes</h3>" + _codes_table(cfg, pkg))
     _pts = [E._xy_in(cfg, i, j) for k_ in range(1, NF + 1) for (i, j) in E.grid(cfg, k_)]
@@ -751,9 +795,10 @@ def build_report_india(name, root):
         ["Storey heights (m)", ", ".join(_m(h) for h in cfg["heights"])],
         ["Height", RS.height_text(cfg, sum(cfg['heights']))],
         ["Occupancy", FW.occupancy_text(cfg)]]))
+    material_basis = ("%s (product and thickness minima per IS 800:2026 Table 1 and the applicable product standard)" if fourth
+                      else "IS 2062 (Part 1) %s (fy by thickness per IS 2062 Table 3)")
     parts.append("<h3>Materials</h3>" + _t(["Item", "Value"], [
-        ["Steel (rolled sections and welded plates)", "IS 2062 (Part 1) %s (fy by thickness per IS 2062 Table 3)"
-         % (cfg.get("steel_grade") or "&mdash;")],
+        ["Steel (rolled sections and welded plates)", material_basis % (cfg.get("steel_grade") or "&mdash;")],
         ["Braces", "%s %s" % (cfg.get("brace_grade") or cfg.get("steel_grade") or "&mdash;", cfg.get("brace_process") or "")],
         ["E", "200 000 MPa"]]))
     parts.append(RS.assumptions_html(cfg, pkg))      # second wave H8: the design engineer's recorded assumptions
@@ -764,7 +809,7 @@ def build_report_india(name, root):
     parts.append(R._img(R._png_file_b64(os.path.join(figdir, "%s_orientation.png" % _PM_stem(name))),
                         "Section orientation (web/depth ticks; beam strong axis vertical)"))
     # 2
-    parts.append(_chapter(2))
+    parts.append(chapter(2))
     parts.append(_systems(cfg, pkg))
     parts.append("<h3>Collectors and chords</h3>" + _collectors(pkg))
     parts.append(_flexible_vs_rigid(pkg))
@@ -776,7 +821,7 @@ def build_report_india(name, root):
     except Exception as ex:
         print(f"[report] viewer_3d.html generation failed: {ex}")
     # 3
-    parts.append(_chapter(3))
+    parts.append(chapter(3))
     parts.append("<h3>Gravity loads</h3>" + _gravity_table(cfg))
     parts.append(FW.imposed_reduction_section(cfg))
     parts.append(RS.snow_html(cfg, pkg))              # second wave H8: snow zone, s0, drift (IS 875 (Part 4):2021)
@@ -785,7 +830,7 @@ def build_report_india(name, root):
     parts.append("<h3>Wind (IS 875 (Part 3):2015)</h3>" + _wind_table(cfg))
     parts.append("<h3>Governing lateral load</h3>" + _governing(cfg))
     # 4
-    parts.append(_chapter(4))
+    parts.append(chapter(4))
     try:
         cases = R.load_cases(cfg)
         parts.append(R._combo_notes(cfg, cases))
@@ -795,7 +840,7 @@ def build_report_india(name, root):
         cases = []
         parts.append(f"<p class='note'><b>Combinations could not be generated:</b> {ex}</p>")
     # 5
-    parts.append(_chapter(5))
+    parts.append(chapter(5))
     parts.append(_t(["Assumption", "As modelled"], [
         ["Column bases", str((cfg.get("model") or {}).get("bases", cfg.get("base")))],
         ["Joints", str((cfg.get("model") or {}).get("joints", "&mdash;"))],
@@ -812,7 +857,7 @@ def build_report_india(name, root):
     parts.append("<h3>Analysis gates</h3>" + _t(["gate", "status"], [[PUB.gate_label(k), _ok(v)]
                                                                     for k, v in (run.get("chk") or {}).items()]))
     # 6
-    parts.append(_chapter(6))
+    parts.append(chapter(6))
     parts.append(_members(pkg))
     parts.append(RS.composite_scope_html(cfg, pkg))   # second wave H3 (item 9): bare-steel scope, deck span
     parts.append(FW.crane_runway_section(cfg, pkg))
@@ -826,27 +871,31 @@ def build_report_india(name, root):
         parts.append(FW.premium_note(cfg, pkg))
     parts.append(RS.compliance_html(root))            # second wave H5 (item 13): cost of compliance, when supplied
     # 7
-    parts.append(_chapter(7))
+    parts.append(chapter(7))
     n_not = sum(1 for c in cases if (getattr(c, "meta", {}) or {}).get("notional"))
-    parts.append(f"<p>Every strength combination is solved second-order (P-&Delta;). IS 800 4.3.6 notional horizontal "
-                 f"loads (0.5 % of the factored gravity per level) are applied in {n_not} gravity combinations in both "
-                 "directions and signs. Effective lengths per IS 800 7.2 / Annex D as recorded in the member inputs.</p>")
+    if fourth:
+        parts.append(f"<p>The model includes P-&Delta; effects and {n_not} combinations with notional loads. "
+                     "Review second-order analysis and restraint assumptions under 11.3.6, 11.7 and 14.2.</p>")
+    else:
+        parts.append(f"<p>Every strength combination is solved second-order (P-&Delta;). IS 800 4.3.6 notional horizontal "
+                     f"loads (0.5 % of the factored gravity per level) are applied in {n_not} gravity combinations in both "
+                     "directions and signs. Effective lengths per IS 800 7.2 / Annex D as recorded in the member inputs.</p>")
     # 8
-    parts.append(_chapter(8))
+    parts.append(chapter(8))
     parts.append(_serviceability(cfg, pkg, run))
     # 9
-    parts.append(_chapter(9))
+    parts.append(chapter(9))
     parts.append(_is800_s12_detailing(cfg, pkg))
     # 10
-    parts.append(_chapter(10))
+    parts.append(chapter(10))
     parts.append(_connections(pkg))
     # 11
-    parts.append(_chapter(11))
+    parts.append(chapter(11))
     parts.append(_base_reactions(cfg, root))
     # 12
-    parts.append(_chapter(12, status="outside the analysis package"))
+    parts.append(chapter(12, status="outside the analysis package"))
     # 13
-    parts.append(_chapter(13))
+    parts.append(chapter(13))
     parts.append(_grounding(cfg, name, pkg))
     parts.append(_consistency(name, root, pkg))
     # appendices

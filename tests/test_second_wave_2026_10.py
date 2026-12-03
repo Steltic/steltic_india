@@ -312,10 +312,12 @@ def test_citation_normalisation():
     assert h == "<a href='IS 875-3.html'>IS 875 (Part 3) Table 5 by the design engineer</a>"
 
 
-def test_readme_roadmap_note():
+def test_readme_records_final_is800_edition_and_transition():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     txt = open(os.path.join(here, "README.md"), encoding="utf-8").read()
-    assert "Roadmap" in txt and "fourth revision of IS 800" in txt and "CED 7" in txt
+    assert "IS 800:2026" in txt and "IS 800:2007" in txt
+    assert "28 October 2026" in txt and "28 April 2027" in txt
+    assert "egazette.gov.in" in txt
 
 
 # ------------------------------------------------------------------------------------------------ H7

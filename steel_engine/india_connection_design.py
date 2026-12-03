@@ -143,7 +143,9 @@ def beam_column_connection(cfg, beam_member, p_beam, fy_beam, *, col_props=None)
             out["shear_capacity_N"] = r.get("capacity_N")
             out["shear_detail"] = r
     for k in ("continuity_plates", "continuity_plate_t_mm", "doubler_t_mm", "doubler_grade", "doubler_fy_MPa",
-              "max_deliverable_moment_Nmm", "rbs"):
+                "max_deliverable_moment_Nmm", "rbs", "connection_rigidity", "rotation_capacity_rad",
+                "rotation_at_design_moment_rad", "semi_rigid_in_analysis", "critical_zone",
+                "distance_from_max_moment_mm", "member_depth_mm", "fully_tensioned", "bolts_and_welds_share"):
         if k in sp:
             out[k] = sp[k]
     return out
@@ -175,6 +177,11 @@ def base_entry(cfg, col_member, load_cases):
     for k, v in sp.items():
         if k not in ("fixed", "axis"):
             b[k] = v
+    from is800_edition import design_edition
+    if design_edition(cfg) == "2026":
+        b["is800_edition"] = "2026"
+        b["transfers_earthquake"] = bool(b.get("transfers_earthquake") or any(
+            case.get("seismic") or is_seismic_combo(case.get("combo")) for case in (load_cases or [])))
     pg, jg = _plate_grades(cfg, sp)                     # AUD-2: IS 2062 Table 3 plate fy by thickness
     if pg is not None:
         b.setdefault("plate_grade", pg)

@@ -29,7 +29,7 @@ unavailable. The design report carries the complete engineering checks and the I
 
 ![Steltic India HR](docs/img/social_hr.png)
 
-Free, open-source AI agent that designs hot-rolled steel buildings to **IS 800:2007** with **IS 875** loads,
+Free, open-source AI agent for hot-rolled building design with **IS 800:2026 member checks**, a legacy **IS 800:2007** design path, **IS 875** loads,
 **IS 1893 (Part 1):2016** seismic and **IS 18168:2023** detailing, on your own machine. Paste a design brief and
 get an OpenSees model, a calculation report written for senior review, and an interactive 3D viewer. Bring your
 own LLM API key.
@@ -46,7 +46,7 @@ own LLM API key.
 
 
 This repository is the **India HR variant** of [Steltic/steltic](https://github.com/Steltic/steltic)
-(USA AISC/ASCE). Do **not** confuse the two. Design authority: **IS 800:2007** (+ IS 808, IS 816/9595,
+(USA AISC/ASCE). The selected IS 800 edition is recorded with each new calculation (+ IS 808, IS 816/9595,
 IS 4000, IS 2062 (Part 1), IS 1161). Loads: **IS 875 Parts 1–5** and **IS 1893 Part 1:2016**: the job's load VALUES
 (Vb, zone / Z, I, R, imposed and dead loads, snow, Cpe for the building) are retrieved LIVE via RAG every job into
 `cfg['load_plan']`. The engine carries transcriptions of the code tables it computes with — IS 875-3 Tables 4 / 5 /
@@ -127,7 +127,7 @@ pip install -e .
 
 | | USA `steltic` | India `steltic_india` |
 |--|--|--|
-| Design code | AISC 360/341/358 | IS 800:2007 family |
+| Design code | AISC 360/341/358 | IS 800:2026 (coverage below) / IS 800:2007 |
 | Loads | ASCE 7-22 **computed inside the engine** | IS 875 + IS 1893 **RAG every job → cfg['load_plan']** |
 | Corpus | the USA corpus (AISC / ASCE / AISI) | your IS corpus (BIS documents), built in the Steltic hub |
 
@@ -207,14 +207,34 @@ connection worksheet inputs `base_plate_geometry` / `column_base_geometry` / `ba
 `connection_rag_capacities` (India jobs declare `cfg['connections']`). Keys with a leading underscore are
 engine-private caches.
 
-## Roadmap: the next IS 800
+## IS 800 edition and coverage
 
-BIS lists a fourth revision of IS 800 (General construction in steel — code of practice) as a finalised draft in
-the programme of work of its Structural Engineering and Structural Sections Sectional Committee, CED 7
-([BIS programme of work, CED 7](https://www.services.bis.gov.in/php/BIS_2.0/bisconnect/pow_new/Pow/download_pow_pdf_dept_commtt/63/195)).
-Steltic designs to IS 800:2007 until the revision is published. When it is, the IS corpus and the engine's IS 800
-transcriptions (member and connection capacities, Section 12) will be rebuilt for it, and the worked examples
-re-run. Until then every report cites IS 800:2007.
+New fourth-revision jobs set `cfg["is800_edition"] = "2026"`. To reproduce a third-revision job, select
+`"2007"`. Saved configurations which predate edition selection use 2007. BIS established the fourth revision
+on 28 October 2026 and scheduled withdrawal of the 2007 edition for 28 April 2027.
+[BIS Gazette notification, item 2](https://egazette.gov.in/WriteReadData/2026/277916.pdf#page=8).
+
+The 2026 member path uses material and section classifications, yield-dependent flexural buckling curves,
+lateral-torsional buckling of symmetric I beams, beam-column interaction under concurrent actions, and the
+slenderness limits in Tables 1–3, 7, 10 and 13–19. It records separate compression-flange lengths for each
+moment sign. The Table 1 and IS 2062 product minimums both apply to supported hot-rolled grades.
+Fire-resistant and seismic steel designations include `FR-Fe410`, `FR-Fe490` and `E350S`.
+For compression the published 14.1.2.1 equation and Table 8 differ. The engine uses the lower resistance
+from the printed equation and records it for review.
+
+For seismic design under 18.3 the declared system controls the response reduction factor in each direction.
+Ordinary moment frames detailed to 18.10 use R = 4.0 and ordinary eccentric braced frames use R = 4.5.
+The special-system checks identify the applicable IS 18168 requirements and missing connection evidence.
+
+Each 2026 report identifies outstanding checks and the edition of supporting worksheets. Symmetric I and
+box sections can use conservative Class 4 effective widths under 10.8.2(d). Slender-web combined shear and
+bending, nonprismatic stability, other Class 4 shapes, and weather-resistant steel grades
+require separate assessment. IS 11587 weathering steels need product-standard and mill-certificate
+confirmation of their strengths. Corrugated-web plate girders require an Annex G check. Declaring a
+corrugated web stops the flat-web design path. Generic connections, fire response, frame stability and fabrication require
+project review before completion. For the 11.7 screen, supply `cfg["is800_second_order"]` with Boolean
+`clad` and `includes_cladding_stiffness` and `load_factors_by_combo` containing `lambda_cr` and `lambda_p`
+for each combination. The package lists each required analysis method and any missing combination.
 
 ## Product shape (unchanged)
 

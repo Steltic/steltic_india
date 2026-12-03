@@ -321,6 +321,8 @@ def expand_combinations(plan, cfg, *, eccentricity=None, method=None) -> list:
     """Generate every required IS 800 Table 4 / IS 1893 / IS 800 12.2.3 combination."""
     plan = plan or {}
     cfg = cfg or {}
+    from is800_edition import design_edition
+    edition = design_edition(cfg)
     sf = plan.get("story_forces") or {}
     has_eq = bool(sf.get("EQ_X") or sf.get("EQ_Y")) and not cfg.get("no_seismic")
     has_w = bool(sf.get("W_X") or sf.get("W_Y"))
@@ -351,12 +353,13 @@ def expand_combinations(plan, cfg, *, eccentricity=None, method=None) -> list:
             import india_is18168 as I18
             is18168 = I18.applies_for_cfg(cfg.get("system"), _zone(cfg, plan), cfg)
             if is18168["applies"]:
-                is18168["Omega"] = I18.omega(cfg.get("system"))["Omega"]
+                special_system = is18168.get("component_system", cfg.get("system"))
+                is18168["Omega"] = I18.omega(special_system)["Omega"]
                 # H46: 5.5 gamma_LL = 0.25 for an imposed-load class <= 3.0 kN/m2, 0.50 above (0.50 when undeclared)
                 _lls = [_f(cfg.get("L_floor"), None)] + [_f(v, None) for v in (cfg.get("L_by_level") or {}).values()]
                 _lls = [v for v in _lls if v is not None]
                 is18168["gamma_LL"] = I18.gamma_LL(max(_lls)) if _lls else 0.50
-                is18168["members"] = I18.overstrength_members(cfg.get("system"))
+                is18168["members"] = I18.overstrength_members(special_system)
                 is18168["cite"] = I18.CITE_5_5
         except Exception:
             is18168 = {"applies": False}
@@ -564,16 +567,28 @@ def expand_combinations(plan, cfg, *, eccentricity=None, method=None) -> list:
             if not sf.get(ref):
                 continue
             key = "fE" if kind == "EQ" else "fW"
-            for (fD, fL, fl) in ((1.0, 0.8, 0.8), (1.0, 0.0, 1.0)):
-                c = add("SLS:" + _grav_label(fD, fL) + _lat_label(fl, kind, d), fD, fL, 0.0,
-                        family="T4 SLS", cite=IS800_T4 + " serviceability", service=True, tags=["service"],
-                        lateral_kind=kind, direction=d, sign=1)
-                c[key] = fl
-                c["lateral_ref"] = ref
+            accompanying = 1.0 if edition == "2026" and kind == "EQ" else 0.8
+            for (fD, fL, fl) in ((1.0, 0.8, accompanying), (1.0, 0.0, 1.0)):
+                for sign in ((1, -1) if edition == "2026" else (1,)):
+                    c = add("SLS:" + _grav_label(fD, fL) + _lat_label(sign*fl, kind, d), fD, fL,
+                            fL if edition == "2026" else 0.0, family="T4 SLS", cite=IS800_T4 + " serviceability",
+                            service=True, tags=["service"], lateral_kind=kind, direction=d, sign=sign)
+                    c[key] = sign*fl
+                    c["lateral_ref"] = ref
     n_across = _add_across_wind_rows(combos, awp["patterns"]) if awp["patterns"] else 0
     # meta record for the report / gates
     for c in combos:
         c.setdefault("lateral_kind", None)
+        if edition == "2026":
+            # Existing family tags are lookup keys used by saved analysis and seismic records.
+            # On published rows expose the selected reference as well as the stable key.
+            cite = c.get("cite", "")
+            if "is800_12_2_3" in c.get("tags", ()):
+                c["cite"] = cite.replace("IS 800:2007 12.2.3", "IS 800:2026 18.2.3")
+            elif "4.3.6" in cite:
+                c["cite"] = cite.replace("IS 800:2007 4.3.6", "IS 800:2026 11.3.6")
+            elif not (c.get("crane") and c.get("lateral_kind") == "EQ"):
+                c["cite"] = cite.replace(IS800_T4, "IS 800:2026 Table 4")
     _META.clear()
     _META.update({"rsa": rsa, "vertical": {"required": vreq, "why": vwhy, **av}, "section12": s12, "is18168": is18168,
                   "nonparallel": nonpar, "torsion": {d: {k: v for k, v in (tors.get(d) or {}).items()
@@ -639,7 +654,7 @@ def validate_combinations(combos, cfg, plan=None) -> list:
             try:
                 import india_is18168 as I18
                 a = I18.applies_for_cfg(cfg.get("system"), _zone(cfg, plan), cfg)
-                om = I18.omega(cfg.get("system"))["Omega"] if a["applies"] else None
+                om = I18.omega(a.get("component_system", cfg.get("system")))["Omega"] if a["applies"] else None
                 if om and not fam(1.2, 0.5, om, "fE") and not fam(0.9, 0.0, om, "fE"):
                     out.append(("ERROR", "IS 18168:2023 5.5 overstrength combinations (Omega = %.1f for %s) missing "
                                          "(mandatory in Zone %s)" % (om, a["system"], a["zone"])))

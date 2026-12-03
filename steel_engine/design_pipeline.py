@@ -624,7 +624,9 @@ def provenance_record(job_dir):
 
 
 _OVERRIDE_FIELDS = ("Kz", "Ky", "LLT_sag_mm", "LLT_hog_mm", "Lz_mm", "Ly_mm", "grade", "process",
-                    "buckling_section", "c1")     # PEB (2026-10): tapered-member segments (owner ruling D-T1)
+                    "buckling_section", "c1", "tension_inputs", "angle_connection", "support_stiffeners",
+                    "potential_plastic_hinge", "elongation_percent", "charpy_at_0c_J", "torsional_buckling",
+                    "corrugated_web", "web_type", "web_profile", "lateral_compression_deformation_verified")
 
 
 def _is_tube(sec):
@@ -739,6 +741,11 @@ def _member_input_record(cfg, t, kind, sec, n1, n2, length, role):
             m["axial_only"] = True                  # a non-angle truss member: the general member check (review 2026-11)
         if _TD.is_chord_role(role):
             m["truss_chord"] = True
+    for key in ("tension_inputs", "angle_connection", "support_stiffeners",
+                "potential_plastic_hinge", "elongation_percent", "charpy_at_0c_J", "torsional_buckling",
+                "corrugated_web", "web_type", "web_profile", "lateral_compression_deformation_verified"):
+        if key in ov:
+            m[key] = ov[key]
     return m
 
 
@@ -897,6 +904,8 @@ def _check_rows(res):
         gci = res.get("interaction_governing_combo", res.get("governing_combo"))
         what = ("IS 800 axial resistance (6 tension / 7 compression, pin-ended member)" if res.get("axial_only")
                 else "IS 800 9.3 interaction / member resistance")          # MSME (2026-10): truss webs
+        if res.get("is800_edition") == "2026":
+            what = "IS 800:2026 member resistance (13–16)"
         rows.append({"name": "%s (%scombination %s)"
                              % (what, "" if gov_t3 else "governing ", gci), "value": float(dci), "limit": 1.0,
                      "dc": float(dci), "ok": bool(dci <= 1.0), "clause": res.get("clause"),
@@ -904,7 +913,7 @@ def _check_rows(res):
                      "governing": not gov_t3, "combo": gci})
     else:
         rows.append({"name": "IS 800 member check", "value": None, "limit": None, "dc": None, "ok": None,
-                     "found": False, "clause": "IS 800:2007 7-9", "cite": res.get("reason"), "source": src})
+                     "found": False, "clause": res.get("clause") or "IS 800:2007 7-9", "cite": res.get("reason"), "source": src})
     t3 = res.get("table3_slenderness")
     if isinstance(t3, dict):
         gc3 = t3.get("governing_combo")
@@ -941,7 +950,7 @@ def group_table3_row(rows, tags, elem_results, t_gov):
     return out
 
 
-STRENGTH_ROW = ("IS 800 9.3 interaction / member resistance", "IS 800 axial resistance")
+STRENGTH_ROW = ("IS 800 9.3 interaction / member resistance", "IS 800 axial resistance", "IS 800:2026 member resistance")
 
 
 def element_strength(res):
@@ -1000,6 +1009,8 @@ def group_strength_row(rows, worst):
         return rows
     what = ("IS 800 axial resistance (6 tension / 7 compression, pin-ended member)" if st.get("axial_only")
             else "IS 800 9.3 interaction / member resistance")
+    if str(st.get("clause") or "").startswith("IS 800:2026"):
+        what = "IS 800:2026 member resistance (13–16)"
     at = st.get("where")
     at = (", %s" % at) if at and str(at).startswith("station") else ""
     out = list(rows)
@@ -1252,7 +1263,7 @@ def section12_cfg(cfg):
                    height_m=G.building_height_m(cfg), brace_config=cfg.get("brace_config"),
                    apply_is18168=cfg.get("apply_is18168"), eor_weld_exception=cfg.get("eor_weld_exception"),
                    is18168_table2=cfg.get("is18168_table2"))
-    s12_cfg.update({k: cfg[k] for k in ("occupancy", "scwb_pu_basis", "beam_lateral_bracing") if k in cfg})  # H52 / H46; first wave 6.2
+    s12_cfg.update({k: cfg[k] for k in ("occupancy", "scwb_pu_basis", "beam_lateral_bracing", "is800_edition") if k in cfg})
     if cfg.get("truss_connections"):        # MSME (2026-10): the knee checks (12.10.2.1 / 12.10.2.4) read the specs
         s12_cfg["truss_connections"] = cfg["truss_connections"]
     if cfg.get("peb_rules"):                                        # PEB-LEVERS: base_shear_key switch (base_checks)
@@ -1434,6 +1445,8 @@ def design_india(name, cfg, outdir):
     _SC = display_scale(cfg)
     _mdiv = _SC["moment_div"]
     job_dir = os.path.dirname(os.path.abspath(outdir))
+    from is800_edition import apply_job_edition
+    apply_job_edition(cfg, job_dir)
     cases = combos(cfg)
     run = E.india_run_cached(cfg, name)
     # X01: IS 1893 Table 5(ii) (Amd 2) flexible-diaphragm 3-D dynamic analysis, in addition to the rigid case
@@ -1601,7 +1614,9 @@ def design_india(name, cfg, outdir):
     by = {}
     for t in reg:
         by.setdefault((reg[t][0], reg[t][1], role_of[t]), []).append(t)
-    pkg = {"building": name, "code": "IS 800:2007 LSD", "unit_system": "N-mm", "stress_unit": "MPa",
+    from is800_edition import design_edition, MEMBER_CLAUSE, REVIEW
+    edition = design_edition(cfg)
+    pkg = {"building": name, "code": "IS 800:%s LSD" % edition, "is800_edition": edition, "unit_system": "N-mm", "stress_unit": "MPa",
            "units": {"force": "N", "length": "mm", "moment": "N-mm", "display": "kN, kN-m, m, mm, MPa"},
            "note": "Demands from the India analysis (IS 800 Table 4 / IS 1893 combinations); member checks "
                    "from india_is800.member_check_is800 per combination with concurrent forces.",
@@ -1693,7 +1708,7 @@ def design_india(name, cfg, outdir):
         dc = res.get("dc")
         pkg["members"].append({"id": "%s-%s" % (role, sec), "inputs": inp, "checks": rows,
                                "strength_worst": wst["strength_worst"], "table3_worst": wst["table3_worst"],
-                               "limit_state": "IS 800:2007 7-9 (member_check_is800)", "cited": res.get("clause"),
+                               "limit_state": MEMBER_CLAUSE if res.get("is800_edition") == "2026" else "IS 800:2007 7-9 (member_check_is800)", "cited": res.get("clause"),
                                "capacity": res.get("capacities") and {k: (v if not isinstance(v, dict) else
                                                                           {kk: vv for kk, vv in v.items() if isinstance(vv, (int, float, str, bool))})
                                                                       for k, v in res["capacities"].items()},
@@ -2537,6 +2552,14 @@ def design_india(name, cfg, outdir):
     _flexible_over_rigid(cfg, pkg)
     pkg["provenance"] = provenance_record(job_dir)
     json.dump(cfg_snapshot(cfg), open(os.path.join(outdir, "cfg_snapshot.json"), "w"), indent=1, default=str)
+    if edition == "2026":
+        from is800_edition import analysis_review
+        pkg["edition_review"] = REVIEW
+        pkg["is800_2026_analysis"] = analysis_review(cfg, cases)
+        if any("14.1.2.1" in flag for res in elem_results.values() for flag in res.get("flags", [])):
+            pkg["compression_equation_review"] = (
+                "14.1.2.1 prints a plus under the radical; Table 8 gives different factors. "
+                "Compression members use the lower, printed-equation resistance.")
     st = G.design_status(cfg, pkg, job_dir=job_dir)
     pkg["design_status"] = G.status_record(st)      # RR-BUG-4: ordered by class, element rows grouped, no class dropped
     json.dump(_jsonable(pkg), open(os.path.join(outdir, "calc_package.json"), "w"), indent=1)
@@ -2544,8 +2567,9 @@ def design_india(name, cfg, outdir):
     # ---- member_demands.md / connection_demands.csv / design_report.md ----
     with open(os.path.join(outdir, "member_demands.md"), "w") as f:
         f.write("# %s - member demands and IS 800 checks (N-mm engine, kN / kN-m display)\n\n" % name)
-        f.write("Combinations: %d (IS 800 Table 4 / IS 1893 6.3 / IS 800 12.2.3, generated). Analysis: %s.\n\n"
-                % (len(cases), run.get("method")))
+        seismic_clause = "18.2.3" if edition == "2026" else "12.2.3"
+        f.write("Combinations: %d (IS 800:%s Table 4 / IS 1893 6.3 / IS 800:%s %s). Analysis: %s.\n\n"
+                % (len(cases), edition, edition, seismic_clause, run.get("method")))
         f.write("| role | section | n | governing combo | P_comp (kN) | P_tens (kN) | M_maj (kN-m) | M_min (kN-m) | V (kN) | D/C |\n")
         f.write("|---|---|---:|---|---:|---:|---:|---:|---:|---:|\n")
         for m_ in pkg["members"]:
@@ -2559,10 +2583,14 @@ def design_india(name, cfg, outdir):
         w.writerow(["connection", "type", "demand (N, N-mm)"])
         for c in pkg["connections"]:
             w.writerow([c["id"], c["type"], json.dumps(c["demand"])])
-    with open(os.path.join(outdir, "design_report.md"), "w") as f:
-        f.write("# %s - demand and check summary\n\nSystem %s (IS 1893 Table 9 R %s); %d storeys; %s analysis.\n\n"
-                % (name, cfg.get("system"), G.declared_R(cfg), NFlev, run.get("method")))
+    with open(os.path.join(outdir, "design_report.md"), "w", encoding="utf-8") as f:
+        response = G.resolve_system_R(cfg)
+        f.write("# %s - demand and check summary\n\nSystem %s, R_x %s and R_y %s (%s). %d storeys, %s analysis.\n\n"
+                % (name, cfg.get("system"), response["R_x"], response["R_y"], response["cite"] or response["basis"],
+                   NFlev, run.get("method")))
         f.write("Status (india_seismic_gates.design_status): **%s** (%d reasons).\n" % (st["status"], len(st["reasons"])))
+        if edition == "2026":
+            f.write("\nIS 800:2026. " + REVIEW + "\n")
     print("[%s] %d combinations, %d elements, %s -> demands + IS 800 checks written; status %s"
           % (name, len(cases), len(reg), run.get("method"), st["status"]))
     return {"members": len(reg), "combos": len(cases), "outdir": outdir, "status": st["status"]}
@@ -2606,7 +2634,7 @@ def _governing_result(res):
             out["governing_ltb"] = {k: g.get(k) for k in ("moment_sign", "LLT_mm", "Mdz_LTB_Nmm", "chi_LT",
                                                          "lambda_LT", "dc")}
             out["governing_ltb"]["combo"] = gov.get("combo")
-            out["governing_ltb"]["clause"] = "IS 800:2007 8.2.2 (LTB) in the 9.3 interaction"
+            out["governing_ltb"]["clause"] = g.get("cite") if res.get("is800_edition") == "2026" else "IS 800:2007 8.2.2 (LTB) in the 9.3 interaction"
     return _jsonable(out)
 
 
