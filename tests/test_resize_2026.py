@@ -141,3 +141,12 @@ def test_stiffened_plans_grow_length_and_width_smallest_area_first():
     assert area == sorted(area)
     assert plans[0] == {"L_mm": 1120.0}                       # +20 on L adds less area than +20 on B
     assert {"L_mm": 1300.0, "B_mm": 600.0} in plans and {"L_mm": 1500.0, "B_mm": 900.0} == plans[-1]
+
+
+def test_worst_first_drops_duplicate_cases_and_leads_with_the_heaviest():
+    e1 = {"el": 1, "sec": "S", "cases": [(1e5, 2e8, 0.0, 1e5), (1e5, 9e8, 0.0, 1e5), (1.0001e5, 2.0001e8, 0.0, 1e5)]}
+    e2 = {"el": 2, "sec": "S", "cases": [(1e5, 9e8, 0.0, 1e5)]}
+    e3 = {"el": 3, "sec": "S", "cases": [(1e5, 1e9, 0.0, 1e5)]}
+    out = A.worst_first([e1, e2, e3])
+    assert [e["el"] for e in out] == [3, 1]                    # e2 only repeats a case of e1
+    assert out[1]["cases"] == [(1e5, 9e8, 0.0, 1e5), (1e5, 2e8, 0.0, 1e5)]

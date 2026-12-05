@@ -2505,11 +2505,15 @@ def _stiffened_slab(spec):
             and str(spec.get("type") or "").lower() != "embedded" and bool(spec.get("B_mm")) and bool(spec.get("L_mm")))
 
 
+STIFF_T_STEPS = 4          # a stiffened base plate may also thicken by up to this many IS plate sizes
+
+
 def stiffened_plans(spec, step=None, max_add=None):
     """Plan growths of a stiffened base, smallest plate area first: L and B each grown by 0 ... 2 x BASE_WIDEN_MAX_MM in
     BASE_WIDEN_STEP_MM steps.  A longer plate (L, along the major-axis moment) adds lever arm to the bearing block; a
     wider one (B) adds bearing width but lengthens the plate's cantilever beyond the column flange, which the plate
-    thickness row may not carry, so the two are searched together."""
+    thickness row may not carry, so the two are searched together (and the plate thickness with them, in
+    stiffened_search)."""
     step = float(step or BASE_WIDEN_STEP_MM)
     max_add = float(max_add or 2 * BASE_WIDEN_MAX_MM)
     B0, L0 = float(spec["B_mm"]), float(spec["L_mm"])
@@ -2525,6 +2529,63 @@ def stiffened_plans(spec, step=None, max_add=None):
                     p["B_mm"] = B0 + j * step
                 out.append(p)
     return sorted(out, key=lambda p: (p.get("L_mm", L0) * p.get("B_mm", B0), -p.get("L_mm", L0)))
+
+
+def worst_first(entries):
+    """The base entries with duplicate cases dropped (to 1 kN / 1 kNm) and the heaviest moments first, so a failing
+    candidate fails on its first calls (the bases of one slot share nearly the same capacity-design cases)."""
+    out, seen = [], set()
+    for e in entries:
+        cs = []
+        for c in sorted(e["cases"], key=lambda c: -(abs(c[1]) + abs(c[2]))):
+            k = (e["sec"],) + tuple(round(q / 1e3) for q in c)
+            if k not in seen:
+                seen.add(k)
+                cs.append(c)
+        if cs:
+            out.append(dict(e, cases=cs))
+    return sorted(out, key=lambda e: -max(abs(c[1]) + abs(c[2]) for c in e["cases"]))
+
+
+def stiffened_bearing_dc(cfg, spec, entries, pl, key_dims=None, margin=1.0):
+    """Largest concrete bearing D/C of a stiffened base over the cases, at the grade the concrete rule reaches for
+    the margin (above the margin: no grade up to M50 gives it)."""
+    import india_connections as C
+    worst = 0.0
+    for e in entries:
+        geo = _base_geo(cfg, spec, e["sec"], pl, key_dims)
+        for P, mz, my, v in e["cases"]:
+            try:
+                r = C.base_plate_design_biaxial(P_N=P, Mz_Nmm=mz, My_Nmm=my, V_N=v,
+                                                fck_bearing_target=min(margin, 1.0), **geo)
+            except Exception:                                        # noqa: BLE001
+                return float("inf")
+            for k in ("bearing", "y:bearing", "bearing_biaxial"):
+                c = (r.get("checks") or {}).get(k) or {}
+                if c.get("dc") is not None:
+                    worst = max(worst, float(c["dc"]))
+    return worst
+
+
+def stiffened_search(cfg, spec, entries, pl, key_dims=None, margin=1.0):
+    """The smallest plan growth (stiffened_plans) at which the stiffened base passes (stiffened_base_ok), with the
+    plate thickened by up to STIFF_T_STEPS IS plate sizes where the plan alone fails on a plate row.  A plan whose
+    bearing fails is skipped before its thickness is tried (bearing does not depend on it).  Returns the plan
+    ({'L_mm', 'B_mm', 't_plate_mm'} as grown) or None."""
+    ents = worst_first(entries)
+    head = [dict(ents[0], cases=ents[0]["cases"][:3])] if ents else []     # the heaviest cases: a quick bearing screen
+    t0 = float(pl["t"])
+    ts = [t for t in BASE_PLATE_T_MM if t > t0 + 1e-9][:STIFF_T_STEPS]
+    for p in stiffened_plans(spec):
+        sp = dict(spec, **p)
+        if stiffened_bearing_dc(cfg, sp, head, pl, key_dims, margin) > margin + 1e-9:
+            continue
+        if stiffened_base_ok(cfg, sp, ents, pl, key_dims, margin):
+            return p
+        for t in ts:
+            if stiffened_base_ok(cfg, sp, ents, dict(pl, t=t), key_dims, margin):
+                return dict(p, t_plate_mm=t)
+    return None
 
 
 def stiffened_base_ok(cfg, spec, entries, pl, key_dims=None, margin=1.0):
@@ -3000,21 +3061,24 @@ class Evaluator:
                 if ck not in self.bp_cache:
                     sp0 = dict(spec_b, **plan0)
                     res_ = None
-                    if not stiffened_base_ok(lm.cfg, sp0, entries, pl0, kd, mg_bp):
-                        # bearing already takes the engine's concrete grade rule (up to M50); the width grows next
-                        res_ = "fails"
-                        for pl_ in stiffened_plans(sp0):
-                            if stiffened_base_ok(lm.cfg, dict(sp0, **pl_), entries, pl0, kd, mg_bp):
-                                res_ = pl_
-                                break
+                    if not stiffened_base_ok(lm.cfg, sp0, worst_first(entries), pl0, kd, mg_bp):
+                        # bearing already takes the engine's concrete grade rule (up to M50); the plan grows next
+                        res_ = stiffened_search(lm.cfg, sp0, entries, pl0, kd, mg_bp)
+                        if res_ is None:
+                            res_ = ("fails", stiffened_bearing_dc(lm.cfg, sp0, worst_first(entries)[:1], pl0, kd, mg_bp)
+                                    - mg_bp)
                     self.bp_cache[ck] = res_
                 res_ = self.bp_cache[ck]
-                if res_ == "fails":
-                    # no width passes under this candidate: the declared base is kept and the full run judges it (a
-                    # hard local failure would stop the descent from reaching a lighter column, whose smaller 18.12.1
-                    # capacity moment is what the base needs)
-                    info.setdefault(slot, {})["stiffened_kept"] = "no plan growth up to +%g mm passes" % (2 * BASE_WIDEN_MAX_MM)
-                    continue
+                if isinstance(res_, tuple):
+                    # no plan up to +400 mm (with the plate up to STIFF_T_STEPS sizes thicker) passes under this
+                    # candidate column: a failure graded by the bearing excess at the declared plan, so the repair moves
+                    # to a column whose 18.12.1 capacity moment the base can carry (Dec 2026: a flat or soft failure
+                    # either stalled the descent or let it run on to columns no base could take)
+                    self.conn_cache[key] = (None, None, {
+                        "fail": slot, "excess": max(0.0, float(res_[1])),
+                        "reason": "stiffened base %s: no plan up to +%g mm passes (bearing D/C %.3f at the declared plan)"
+                                  % (slot, 2 * BASE_WIDEN_MAX_MM, res_[1] + mg_bp)})
+                    return self.conn_cache[key]
                 if res_:
                     d_ = design.setdefault(slot, {"key": cp.get(slot, {}).get("key"),
                                                   "fck": cp.get(slot, {}).get("fck", 30.0),
@@ -3022,8 +3086,9 @@ class Evaluator:
                     d_["plan"] = dict(d_.get("plan") or {}, **res_)
                     B_old = float(plan0.get("B_mm") or spec_b["B_mm"])
                     L_old = float(plan0.get("L_mm") or spec_b["L_mm"])
+                    t_old = float(plan0.get("t_plate_mm") or pl0["t"])
                     kg += self.counts.get(slot, 0) * (float(res_.get("L_mm", L_old)) * float(res_.get("B_mm", B_old))
-                                                      - L_old * B_old) * pl0["t"] * STEEL
+                                                      * float(res_.get("t_plate_mm", t_old)) - L_old * B_old * t_old) * STEEL
                     info.setdefault(slot, {})["plan_widened"] = d_["plan"]
         self.conn_cache[key] = (design, kg, info)
         return self.conn_cache[key]
@@ -3117,7 +3182,7 @@ class Evaluator:
                     out["why"] = out["why"] or "%s %.3f > %.3f (predicted)" % (k, v, mg)
         design, ckg, cinfo = self.connections(x)
         if design is None:
-            viol += 1.0
+            viol += 1.0 + float((cinfo or {}).get("excess") or 0.0)
             out["why"] = out["why"] or cinfo.get("reason") or "joint %s: nothing in the catalogue passes" % cinfo.get("fail")
         mm = lm.member_mass(x)
         out.update(viol=viol, member_kg=mm, conn_kg=ckg, conn=design, conn_info=cinfo, dcs={"+".join(k): v for k, v in dcs.items()},

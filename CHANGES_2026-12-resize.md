@@ -26,6 +26,9 @@ Results are in `IS800-2026-R1/RESULTS-IS800-2026-resize-Ex1-Ex5.md`.
   - **Shear key** (`widen_for_key`). The 18.12.2 base shear (case shear or 1.2 Vd) of a minor-axis SFRS base can need more key than the declared plate allows (key b ≤ the smaller plan side). The concrete grade under the key rises first (IS 456, up to M50). Then the smaller side widens in 20 mm steps, up to square.
   - **Slab plates** (`widen_for_plate`). When no plate thickness and anchor diameter pass, both plan sides grow in 20 mm steps, up to 200 mm. Plate bearing already includes the engine's concrete grade rule, below.
   - **Stiffened fixed bases.** The plate, gussets and anchors stay as declared. When bearing still fails at M50 under the 18.12.1 capacity moment of the candidate column, the plan grows (`stiffened_plans`): L and B each by up to 400 mm in 20 mm steps, smallest plate area first. The sizer's margin applies to the bearing rows only (`stiffened_base_ok`).
+    - The plate may also thicken by up to four IS plate sizes where the plan alone fails on a plate row (`stiffened_search`).
+    - Where no plan passes, the candidate fails, graded by the bearing excess at the declared plan. The capacity moment follows the column, so this moves the descent to a column the base can carry. Before, a soft failure let the descent run on to columns no base could take (Ex4: the base section grew to WI470X240X22X20, a 1210 kNm capacity moment, and every full run failed at the base).
+    - The cases of a slot's bases are de-duplicated and taken heaviest first (`worst_first`), so a failing plan fails on its first calls.
     - A wider plate alone can fail: on Ex4 the 70 mm plate's cantilever beyond the column flange fails plate thickness from about B 700. A longer plate adds lever arm to the bearing block. So both sides are searched together; on Ex4 the fixed bases go from 1100 × 500 to about 1300 × 600 at the sizer's margin.
   - **Sizer margin on bearing.** The engine's grade rule stops at the lowest grade where bearing passes, so bearing comes back at D/C close to 1. Against a sizer margin below 1, every base then failed locally. The sizer now passes its margin to the rule (`fck_bearing_target`), so the grade is raised until bearing is within the margin.
 - **Base clear height** (`declare_base_clear_height`, rule `_base_hc_mm`). On the 2026 path the IS 18168 base shear needs a declared Hc for an SFRS base under a subdivided column: 9.3 for a fixed base (2.2 Ry Mpc / Hc) and 9.4 for a pinned one (1.1 Ry Mpc / Hc). The SMRF golds Ex2 and Ex4 declare none, so every candidate failed "Declare the column base clear height Hc_mm". On the ductile route the driver declares the column height less the rafter depth above it:
@@ -65,5 +68,5 @@ That reading sets the compact webs of the ductile route. Note 5 does not say whe
 
 ## Tests
 
-- `tests/test_resize_2026.py`: 12 tests.
+- `tests/test_resize_2026.py`: 13 tests.
 - `tests/test_base_concrete_grade_2026_12.py`: 5 tests.
