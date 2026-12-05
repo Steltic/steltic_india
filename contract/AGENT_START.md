@@ -389,9 +389,15 @@ Before `pipeline.design_and_report`:
       weld_mm}; the panel shear is checked on the analysis moment.  Every stiffener / doubler fy is the IS 2062:2025
       Table 3 band of its grade (its own, else cfg['plate_grade'], else E250) for its thickness
       (india_is800.fy_is2062); a declared fy above the band is capped at it (2026-11 engine checks).
-  - Secondary members designed by the CFS engine (owner decision D-T5) are imported as `peb_secondary` =
-    [{id, kind, section, checks [{name, value, limit, dc, ok, clause}], mass_kg, file, sha256, source}] (the file is
-    re-hashed every run). Tonnage groups: `peb_mass_groups` {group: {tags | sections}} (crane, canopy) and
+  - Purlins and girts (owner decision D-T5, rewritten 2026-12) are positioned only: declare them as `peb_secondary` =
+    [{id, kind, section, span_mm, spacing_mm, continuity, mass_kg}] with the section and spacing of the brief. Their
+    design is by others (manufacturer load-span tables): the engine does not check them (no D/C, no pass / fail), does
+    not run the CFS engine, and lists them in `calc_package['secondary_by_others']` and the report as by-others
+    scope; they never make a job PARTIAL. Their positions still restrain the frame (`flange_braces`, D-T1) and their
+    self-weight stays in the dead load; the report states that restraint as an assumption for the purlin / girt
+    designer to confirm. Their nominal mass is the take-off line `peb.tonnage.secondary_by_others`, outside the
+    designed kg/m2 total. CFS check rows / result files left in an old `peb_secondary` are ignored.
+    Tonnage groups: `peb_mass_groups` {group: {tags | sections}} (crane, canopy) and
     `peb_connection_mass_kg`; a `secondary_members` strut record may carry `group` (e.g. 'crane' for the crane
     brackets; default 'bracing'). A column whose girts differ from the main frame takes its own restraints:
     `PB.column(..., restraints={'girts_mm': [...], 'fly_braces_mm': [...]})`; canopy cantilevers are
@@ -407,7 +413,8 @@ Before `pipeline.design_and_report`:
     'H240_brittle_dado' | 'H150_with_dado_check' (+ dado_height_mm: eave H/150, dado top H/240) |
     'H150_no_dado_check' (market practice, not compliant), base_shear_key '1.2Vd' | 'analysis', bracing
     'compression' | 'tension_rods' (Zone II OCBF only, labels ROD<d>, not compliant with Section 12), purlins
-    'IS811_Fy240' | 'thin_G350' (secondary design), collateral_in_uplift False | True (True: D_roof_collateral /
+    'IS811_Fy240' | 'thin_G350' and purlin_free_flange (no effect since 2026-12: purlins / girts by others),
+    collateral_in_uplift False | True (True: D_roof_collateral /
     D_roof_pv also in the 0.9 DL rows -- the old treatment)}.  Every default is the gold ruling; leave `peb_rules`
     out for a strict design.  Only for a variations study the brief asks for; state the switch and its status.
     The auto-sizer (`steel_engine/peb_autosize.py`, used by `scripts/peb_lever_study.py`) re-sets

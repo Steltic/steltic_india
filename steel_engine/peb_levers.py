@@ -13,8 +13,9 @@ gold ruling: a cfg without 'peb_rules' (or with the defaults) runs exactly as be
         'dado_height_mm': 3000.0 (needed by 'H150_with_dado_check'),
         'base_shear_key': '1.2Vd' (ruling O1, default) | 'analysis',
         'bracing':        'compression' (D-T4, default) | 'tension_rods',
-        'purlins':        'IS811_Fy240' (default) | 'thin_G350',
+        'purlins':        'IS811_Fy240' (default) | 'thin_G350',          (no effect since 2026-12, below)
         'collateral_in_uplift': False (default) | True,
+        'purlin_free_flange': 'sag_rods' (default) | 'sheeting_braced',     (no effect since 2026-12, below)
     }
 
 What each switch does (and what the code says), in plain terms:
@@ -49,9 +50,11 @@ What each switch does (and what the code says), in plain terms:
   12.1 applies Section 12 to all zones and 12.7.2.1 limits OCBF brace slenderness to 120 (12.7.2.3: tension braces
   resist 30 to 70 percent of the lateral load): a rod brace meets neither.  The switch is accepted only on a Zone II
   OCBF and is marked NOT compliant with IS 800 Section 12 (market practice); elsewhere it is refused.
-* purlins 'thin_G350' -- generic thin lipped zeds (IS 277 grade 350 coil, Fy 350 MPa, inside IS 801:1975 Table 2's
-  36 kgf/mm2 row) instead of IS 811 zeds at Fy 240 MPa.  Used by the secondary design (peb_autosize.design_secondary),
-  not by the frame engine.
+* purlins, purlin_free_flange -- NO EFFECT (owner decision 2026-12, D-T5 rewritten): the purlins and girts are
+  positioned at the declared spacing with the declared section and designed by others (manufacturer load-span tables);
+  the engine and the auto-sizer no longer design them (the CFS engine is not run).  The two switches only chose the
+  purlin family ('thin_G350': thin G350 zeds) and the free-flange basis of that design ('sheeting_braced'), so they are
+  still accepted (a cfg or study that sets them does not fail) and change nothing; describe() says so.
 * collateral_in_uplift True -- the collateral and rooftop PV loads (cfg 'D_roof_collateral', 'D_roof_pv', kN/m2 on plan,
   not included in 'D_roof') also count in the 0.9DL rows: they are folded into D_roof (fold_collateral).  False (the
   default) leaves them to the engine, which (2026-10 first wave) applies them with the dead-load factor except in the
@@ -89,6 +92,10 @@ ALLOWED = {
     "collateral_in_uplift": (False, True),
     "purlin_free_flange": ("sag_rods", "sheeting_braced"),
 }
+# owner decision 2026-12: switches of the purlin / girt design, which is now by others -- accepted, no effect
+NO_EFFECT = ("purlins", "purlin_free_flange")
+NO_EFFECT_NOTE = ("no effect: purlins and girts are positioned with the declared section and designed by others "
+                  "(manufacturer load-span tables); the engine does not design them")
 # status of each non-default value (the study labels its rows with these)
 STATUS = {
     ("joint_demand", "deliverable"): ("compliant", "IS 800:2007 12.10.2.1 (OMF): the lesser of 1.2 Mp and the moment "
@@ -103,14 +110,11 @@ STATUS = {
                                                                      "shear (owner ruling O1 reads 1.2 Vd literally)"),
     ("bracing", "tension_rods"): ("not compliant", "IS 800:2007 12.1 (all zones), 12.7.2.1 (KL/r <= 120) and 12.7.2.3 "
                                                    "(tension braces 30-70 %) are not met by rod X-bracing"),
-    ("purlins", "thin_G350"): ("compliant", "IS 801:1975 Table 2 36 kgf/mm2 row (Fy 350 MPa), IS 801 5.2 section "
-                                            "properties by conventional methods (generic thin zeds)"),
+    ("purlins", "thin_G350"): ("no effect", NO_EFFECT_NOTE),
     ("collateral_in_uplift", True): ("old treatment (unconservative)",
                                      "collateral / PV also resist uplift in the 0.9DL rows (the treatment before the "
                                      "2026-10 first wave; the engine now leaves them out of the 0.9DL rows)"),
-    ("purlin_free_flange", "sheeting_braced"): ("not compliant", "the purlin's free flange taken as braced by the "
-                                                                 "sheeting under uplift (IS 801 6.3 needs the "
-                                                                 "unbraced length of the compression flange)"),
+    ("purlin_free_flange", "sheeting_braced"): ("no effect", NO_EFFECT_NOTE),
 }
 
 # market practice bundle (clearly NOT compliant): what many Indian PEB vendors assume
@@ -121,7 +125,7 @@ MARKET_PRACTICE = {
     "R": 3.0,
     "R_note": "ordinary frames (OMRF R 3, OCBF R 4 per IS 1893 Table 9) in any zone; IS 1893 (Part 1):2016 Table 9 "
               "Note 1 (Amd 2) does not allow them in Zones III-V; IS 800 12.10.1.1 / 12.7.1.1 not in Zones IV-V",
-    "rules": {"sway_limit": "H150_no_dado_check", "purlin_free_flange": "sheeting_braced"},
+    "rules": {"sway_limit": "H150_no_dado_check"},
     "status": "NOT COMPLIANT (market practice)",
 }
 
@@ -159,7 +163,7 @@ def rule(cfg, key):
 
 def is_default(cfg) -> bool:
     r = rules(cfg)
-    return all(r[k] == v for k, v in DEFAULTS.items())
+    return all(r[k] == v for k, v in DEFAULTS.items() if k not in NO_EFFECT)
 
 
 def describe(cfg) -> list:
@@ -169,6 +173,10 @@ def describe(cfg) -> list:
     for k, v0 in DEFAULTS.items():
         v = r[k]
         if k in ("deliverable_factor", "dado_height_mm"):
+            continue
+        if k in NO_EFFECT:
+            if v != v0:
+                out.append((k, v, "no effect", NO_EFFECT_NOTE))
             continue
         if v == v0:
             out.append((k, v, "default (gold ruling)", ""))

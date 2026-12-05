@@ -30,7 +30,8 @@ RULINGS = {
     "D-T2": "IS 18168 adopted voluntarily for Zone III-V portals, route B",
     "D-T3": "doubly symmetric welded sections only",
     "D-T4": "seismic braces designed for compression, no tension-only rods",
-    "D-T5": "purlins and girts designed to IS 801 / IS 811 with the cold-formed engine",
+    "D-T5": "purlins and girts positioned at the declared spacing and section, their design by others (manufacturer "
+            "load-span tables)",
     "D-T6": "complete-penetration welds for the connection welds",
     "D-T7": "joints designed for 1.2 Mp",
     "D-T9": "reading of the IS 18168 6.5 flange splice-plate rule, open",

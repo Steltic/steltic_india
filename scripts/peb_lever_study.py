@@ -7,23 +7,26 @@ deterministic auto-sizer steel_engine/peb_autosize.py:
   gold        the gold as published (its own take-off; no run)
   rerun       the gold sizes re-run on this engine with the strict rules (the first run of 'strict')
   strict      the auto-sized strict baseline: owner rulings D-T1 C1 = 1.0, D-T4 no rods, D-T7 1.2 Mp joints, O1
-              1.2 Vd shear keys, H/240 with a brick dado, IS 811 purlins at Fy 240, collateral / PV out of 0.9DL
+              1.2 Vd shear keys, H/240 with a brick dado, collateral / PV out of 0.9DL
   each lever alone (auto-sized from the strict design):
-              joint_deliverable, ltb_gradient, sway_H150_dado, base_key_analysis, rods, thin_purlins,
-              collateral_in_uplift, omrf_r3 (seismic route) -- a lever that does not apply to the job is reported 'n/a'
+              joint_deliverable, ltb_gradient, sway_H150_dado, base_key_analysis, rods, collateral_in_uplift,
+              omrf_r3 (seismic route) -- a lever that does not apply to the job is reported 'n/a'; thin_purlins is
+              always 'n/a' since 2026-12 (purlins / girts are by others: declared sections kept, not designed)
   compliant   every lever marked compliant, together
   market      the market-practice bundle -- NOT COMPLIANT: MBMA roof live load 0.57 kN/m2, ordinary frames R 3 in any
-              zone, the sheeting taken as bracing the purlin free flange, H/150 sway without the dado check, plus the
-              lighter readings (deliverable joints, gradient C1, thin purlins, analysis base shear, rods in Zone II)
+              zone, H/150 sway without the dado check, plus the lighter readings (deliverable joints, gradient C1,
+              analysis base shear, rods in Zone II)
   solar_ready (IN_Ex1 only, --solar) the Ex1 shed auto-sized for 0.15 kN/m2 of rooftop PV, strict rules
 
 and writes <work>/<job>/study.json, study.csv and study.html (kg/m2 of plan by group, governing check, change from
-the strict baseline), and <work>/index.html over the jobs.
+the strict baseline), and <work>/index.html over the jobs.  The kg/m2 total is the designed steel; the purlins and
+girts (design by others, owner decision 2026-12) are a separate nominal column 'secondary_by_others', not in the
+total.
 
 usage:
   python scripts/peb_lever_study.py --job IN_Ex1_PEB_factory_shed_tapered_Bengaluru [--job ...] \\
       --jobs-root /home/claude/gold_var/jobs_hr --work /home/claude/gold_var/study \\
-      --cfs-root /home/claude/gold_var/cfs_fw [--published-root /home/claude/gold_var/jobs_hr] \\
+      [--published-root /home/claude/gold_var/jobs_hr] \\
       [--variants strict,joint_deliverable,...] [--max-runs 8] [--resume] [--solar]
   python scripts/peb_lever_study.py --render --work <dir>       # re-write the CSV / HTML from study.json files
   python scripts/peb_lever_study.py --list-variants --json --job <job> [--jobs-root <dir>] [--solar]
@@ -36,7 +39,8 @@ Third wave (2026-10, handoff P11):
     spec; the spec used is written to <work>/<job>/job_spec.json and its source is in study.json;
   * --list-variants [--json] prints the runner's contract (CONTRACT: its switches, the variants of each job for each
     ladder with their code status, where each job's spec comes from) and runs nothing;
-  * --cfs-python runs the CFS engine (the purlin / girt design) in its own interpreter;
+  * --cfs-python / --cfs-root (deprecated 2026-12, accepted and ignored): the CFS engine is no longer run -- the
+    purlins and girts are by others;
   * --progress-json adds one machine-readable line per event ('@@peb-study {json}': plan, variant, resumed, row,
     budget, job_done, done) to the human progress lines, so a caller need not parse them.
 """
@@ -59,9 +63,12 @@ import peb_levers as PL           # noqa: E402
 from peb_lever_jobs import JOB_SPECS   # noqa: E402
 import peb_lever_infer as INF     # noqa: E402
 
-GROUPS = ("primary", "bracing", "crane", "canopy", "secondary", "connections")
+# the designed groups (their sum is the kg/m2 total); 2026-12: the purlins / girts are by others -- a separate nominal
+# column (BY_OTHERS), not in the total
+GROUPS = ("primary", "bracing", "crane", "canopy", "connections")
+BY_OTHERS = "secondary_by_others"
 COLORS = {"primary": "#ff8a3d", "bracing": "#e6b65c", "crane": "#8fb996", "canopy": "#7aa6c2",
-          "secondary": "#9c9286", "connections": "#c97c5d"}
+          "connections": "#c97c5d"}
 # design_status reasons that do not depend on the design (the report is not built during the study)
 BASE_WAIVERS = (r"grounding record not available \(report not built\)",)
 
@@ -82,7 +89,7 @@ LABELS = {
     "sway_H150_dado": "Sway H/150 + dado-top H/240",
     "base_key_analysis": "Shear keys for the analysis base shear",
     "rods": "Tension-rod X-bracing",
-    "thin_purlins": "Thin G350 purlins / girts",
+    "thin_purlins": "Thin G350 purlins / girts (by others: not designed)",
     "collateral_in_uplift": "Collateral / PV counted in 0.9DL rows",
     "omrf_r3": "Seismic route: OMRF R 3, no IS 18168",
     "compliant": "All compliant levers together",
@@ -143,7 +150,8 @@ def variants_for(spec, solar=False, ladder="full", control=False):
     def add(name, rules=None, status="compliant", note="", **kw):
         out.append((name, dict(rules=dict(rules or {}), **kw), status, note))
 
-    add("strict", {}, "compliant", "owner rulings D-T1, D-T4, D-T7, O1; H/240 with the dado; IS 811 purlins Fy 240")
+    add("strict", {}, "compliant", "owner rulings D-T1, D-T4, D-T7, O1; H/240 with the dado; purlins / girts as "
+                                   "declared (by others)")
     if control:
         # second wave: the same rules again from the strict design -- what the sizer still finds with no lever is its
         # resolution (a lever's change smaller than this is within the sizer's noise)
@@ -169,7 +177,9 @@ def variants_for(spec, solar=False, ladder="full", control=False):
                           {"rods": True})
     else:
         out.append(("rods", None, "n/a", "refused: tension rods are offered on a Zone II OCBF only (zone %s)" % zone))
-    levers["thin_purlins"] = ({"purlins": "thin_G350"}, "compliant", PL.STATUS[("purlins", "thin_G350")][1], {})
+    out.append(("thin_purlins", None, "n/a", "purlins and girts are designed by others (manufacturer load-span "
+                                             "tables): the declared sections are kept and the engine does not "
+                                             "design them (owner decision 2026-12)"))
     levers["collateral_in_uplift"] = ({"collateral_in_uplift": True}, "old treatment (unconservative)",
                                       "collateral / PV also resist uplift in the 0.9DL rows (the treatment before the "
                                       "2026-10 first wave; the engine now leaves them out)", {})
@@ -201,7 +211,7 @@ def variants_for(spec, solar=False, ladder="full", control=False):
                 rules = dict(rules, **levers[n][0])
                 flags = dict(flags, **levers[n][3])
                 sts.append(levers[n][1])
-        mk = dict(sway_limit="H150_no_dado_check", purlin_free_flange="sheeting_braced")
+        mk = dict(sway_limit="H150_no_dado_check")
         if not dado:
             mk.pop("sway_limit")
         rules = dict(rules, **mk)
@@ -210,18 +220,18 @@ def variants_for(spec, solar=False, ladder="full", control=False):
         flags = {k: v for k, v in flags.items() if v}
         add("market", rules, "NOT COMPLIANT (market practice)",
             "every lever plus the market-practice loads: MBMA roof live 0.57 kN/m2 (IS 875-2: 0.75), ordinary frames "
-            "R 3 / R 4 in any zone, the sheeting taken as bracing the purlin free flange, H/150 without the dado check "
+            "R 3 / R 4 in any zone, H/150 without the dado check "
             "(short ladder: run from the all-compliant design)", start_from="compliant" if comp else "strict", **flags)
         if solar:
             add("solar_ready", {}, "compliant", "the Ex1 gold strengthened for 0.15 kN/m2 rooftop PV (cfg D_roof_pv), "
-                                                "strict rules: nothing lighter than the gold, a gold joint or purlin "
-                                                "kept while it passes", solar_pv=0.15)
+                                                "strict rules: nothing lighter than the gold, a gold joint kept while "
+                                                "it passes", solar_pv=0.15)
         return out
     # the cumulative ladder
     rules, flags, sts, prev, last_comp = {}, {}, [], "strict", None
     for name in CUM_ORDER:
         if name == "market":
-            mk = dict(sway_limit="H150_no_dado_check", purlin_free_flange="sheeting_braced")
+            mk = dict(sway_limit="H150_no_dado_check")
             if not dado:
                 mk.pop("sway_limit")
             rules = dict(rules, **mk)
@@ -230,8 +240,7 @@ def variants_for(spec, solar=False, ladder="full", control=False):
             flags = {k: v for k, v in flags.items() if v}
             sts = sts + ["NOT COMPLIANT (market practice)"]
             note = ("all the levers above plus the market-practice loads: MBMA roof live 0.57 kN/m2 (IS 875-2: 0.75), "
-                    "ordinary frames R 3 / R 4 in any zone, the sheeting taken as bracing the purlin free flange, "
-                    "H/150 without the dado check")
+                    "ordinary frames R 3 / R 4 in any zone, H/150 without the dado check")
             add("market", rules, sts[-1], note, start_from=prev, **flags)
             break
         if name not in levers:
@@ -252,7 +261,7 @@ def variants_for(spec, solar=False, ladder="full", control=False):
                     % last_comp))
     if solar:
         add("solar_ready", {}, "compliant", "the Ex1 gold strengthened for 0.15 kN/m2 rooftop PV (cfg D_roof_pv), strict "
-                                            "rules: nothing lighter than the gold, a gold joint or purlin kept while it "
+                                            "rules: nothing lighter than the gold, a gold joint kept while it "
                                             "passes", solar_pv=0.15)
     return out
 
@@ -319,7 +328,8 @@ def size_ocbf_braces(strict_run_dir, gold_brace, R_old_x, R_new_x=4.0, K=0.5):
 
 # ------------------------------------------------------------------------------------------- one job
 def design_changes(res):
-    """What a strengthen-only variant changed from the gold: member constants, joints, purlins / girts."""
+    """What a strengthen-only variant changed from the gold: member constants, joints (the purlins / girts are by
+    others and never change)."""
     best = res.get("best") or {}
     out = []
     for c, lab in sorted((best.get("x") or {}).items()):
@@ -334,12 +344,6 @@ def design_changes(res):
         keys = [k for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k) and not str(k).startswith("_")]
         if keys:
             out.append("joint %s: %s" % (slot, ", ".join("%s %s -> %s" % (k, a.get(k), b.get(k)) for k in keys)))
-    sec = res.get("secondary") or {}
-    for role in ("purlin", "girt"):
-        r = sec.get(role) or {}
-        g0 = (sec.get("gold") or {}).get(role)
-        if r.get("section") and g0 and r["section"] != g0:
-            out.append("%s %s -> %s (DC %.3f)" % (role, g0, r["section"], r.get("DC") or 0.0))
     return out
 
 
@@ -390,26 +394,17 @@ def solar_job(job_dir, spec, jobs_root, work):
     return d
 
 
-def kgm2(ton, area):
-    out = {g: round(float((ton or {}).get(g) or 0.0) / area, 2) for g in GROUPS}
-    out["total"] = round(sum(float((ton or {}).get(g) or 0.0) for g in GROUPS) / area, 2)
+def kgm2(ton, area, by_others_kg=None):
+    """kg/m2 of plan by designed group and their total; the purlins / girts by others (2026-12) apart under BY_OTHERS,
+    not in the total.  A take-off made before 2026-12 (a published gold) carries them as the 'secondary' group: read
+    the same way, so the gold and the re-sized variants compare on one basis."""
+    ton = ton or {}
+    out = {g: round(float(ton.get(g) or 0.0) / area, 2) for g in GROUPS}
+    out["total"] = round(sum(float(ton.get(g) or 0.0) for g in GROUPS) / area, 2)
+    bo = by_others_kg if by_others_kg is not None else ton.get("secondary")
+    if bo is not None:
+        out[BY_OTHERS] = round(float(bo) / area, 2)
     return out
-
-
-class _PersistentDict(dict):
-    """The secondary-design cache of a job, kept on disk so that a resumed study does not redo the CFS runs."""
-
-    def __init__(self, path):
-        super().__init__()
-        self.path = path
-        try:
-            self.update(json.load(open(path)))
-        except (OSError, ValueError):
-            pass
-
-    def __setitem__(self, k, v):
-        super().__setitem__(k, v)
-        json.dump(dict(self), open(self.path, "w"), default=str)
 
 
 def run_job(job, a, solar=False):
@@ -419,11 +414,9 @@ def run_job(job, a, solar=False):
     os.makedirs(work, exist_ok=True)
     study_p = os.path.join(work, "study.json")
     study = json.load(open(study_p)) if (a.resume and os.path.exists(study_p)) else {"job": job, "rows": {}}
-    study.update(job=job, engine=os.path.join(ROOT, "steel_engine"), cfs_root=a.cfs_root,
+    study.update(job=job, engine=os.path.join(ROOT, "steel_engine"),
                  started=study.get("started") or time.strftime("%Y-%m-%d %H:%M"), spec_source=spec_src,
-                 spec_notes=spec_notes)
-    if getattr(a, "cfs_python", None):
-        study["cfs_python"] = a.cfs_python
+                 spec_notes=spec_notes, purlins_girts="by others (declared sections kept, not designed)")
     json.dump(dict(spec, _source=spec_src, _notes=spec_notes), open(os.path.join(work, "job_spec.json"), "w"),
               indent=1, default=str)
     rows = study["rows"]
@@ -432,10 +425,9 @@ def run_job(job, a, solar=False):
     if os.path.exists(pub):
         ton = json.load(open(pub))["peb"]["tonnage"]
         rows["gold"] = {"name": "gold", "label": LABELS["gold"], "status": "published (owner rulings)",
-                        "kg": ton["kg"], "area_m2": ton["plan_area_m2"], "kg_m2": kgm2(ton["kg"], ton["plan_area_m2"]),
+                        "kg": ton["kg"], "area_m2": ton["plan_area_m2"],
+                        "kg_m2": kgm2(ton["kg"], ton["plan_area_m2"], (ton.get("secondary_by_others") or {}).get("kg")),
                         "note": "the published gold package (%s)" % os.path.dirname(os.path.dirname(pub))}
-    sec_p = os.path.join(work, "secondary_cache.json")
-    sec_cache = _PersistentDict(sec_p)
     ladder = getattr(a, "ladder", "full") or "full"
     if study.get("ladder") and study["ladder"] != ladder:
         raise SystemExit("%s: the study in %s was run with --ladder %s" % (job, work, study["ladder"]))
@@ -479,9 +471,9 @@ def run_job(job, a, solar=False):
         if kw.get("rods_dropped"):
             note = note + "; " + kw["rods_dropped"]
         rules = dict(kw["rules"])
-        args = dict(cfs_root=a.cfs_root, waivers=BASE_WAIVERS, max_full_runs=a.max_runs, secondary_cache=sec_cache,
+        args = dict(waivers=BASE_WAIVERS, max_full_runs=a.max_runs,
                     init_margins=parse_margins(getattr(a, "init_margins", "")))
-        extra_ov, patch, rods, Lr, free = {}, {}, None, None, False
+        extra_ov, patch, rods, Lr = {}, {}, None, None
         if kw.get("seismic_route") == "OMRF_R3" or kw.get("market"):
             if spec["seismic"].get("route") != "OMRF":
                 ov, pt = omrf_patch(spec)
@@ -490,11 +482,9 @@ def run_job(job, a, solar=False):
         if kw.get("market"):
             extra_ov[spec["Lr_const"]] = PL.MARKET_PRACTICE["Lr_kNm2"]
             Lr = PL.MARKET_PRACTICE["Lr_kNm2"]
-            free = True
         vjob_dir = job_dir
         if kw.get("solar_pv"):
             extra_ov["SOLAR_PV"] = float(kw["solar_pv"])
-            args["extra_pv"] = float(kw["solar_pv"])
             args["floor"] = True                       # strengthening of the published gold: nothing lighter
             vjob_dir = solar_job(job_dir, spec, a.jobs_root, work)
         if name != "strict":
@@ -531,7 +521,7 @@ def run_job(job, a, solar=False):
             args["waivers"] = tuple(list(args["waivers"]) + ROD_WAIVERS)
         progress("variant", job=job, variant=name, label=label(name), status=status)
         res = A.autosize(vjob_dir, spec, rules, work, name=name, extra_overrides=extra_ov or None,
-                         cfg_patch=patch or None, rods=rods, Lr=Lr, free_flange=free, **args)
+                         cfg_patch=patch or None, rods=rods, Lr=Lr, **args)
         best = res.get("best")
         row = {"name": name, "label": label(name), "status": status, "note": note, "rules": rules,
                "start_from": kw.get("start_from") or ("gold" if name in ("strict", "solar_ready") else "strict"),
@@ -542,7 +532,8 @@ def run_job(job, a, solar=False):
         if best:
             R = best["run"]
             area = R.get("plan_area_m2") or 1.0
-            row.update(kg=R.get("tonnage_kg"), area_m2=area, kg_m2=kgm2(R.get("tonnage_kg"), area),
+            row.update(kg=R.get("tonnage_kg"), area_m2=area,
+                       kg_m2=kgm2(R.get("tonnage_kg"), area, R.get("secondary_by_others_kg")),
                        governing=R.get("governing"), waived=R.get("waived"), best_x=best["x"], best_conn=best["conn"],
                        members=best["x"])
         else:
@@ -559,8 +550,10 @@ def run_job(job, a, solar=False):
             h0 = (res.get("history") or [None])[0]
             if h0:
                 rows["rerun"] = {"name": "rerun", "label": LABELS["rerun"], "status": "strict rules",
-                                 "kg": h0.get("tonnage_kg"), "kg_m2": kgm2(h0.get("tonnage_kg"), row.get("area_m2") or
-                                                                           (rows.get("gold") or {}).get("area_m2") or 1.0),
+                                 "kg": h0.get("tonnage_kg"),
+                                 "kg_m2": kgm2(h0.get("tonnage_kg"),
+                                               row.get("area_m2") or (rows.get("gold") or {}).get("area_m2") or 1.0,
+                                               (row.get("secondary") or {}).get("kg")),
                                  "governing": h0.get("governing"), "passed": h0.get("passed"),
                                  "blocking": h0.get("blocking"), "done": True,
                                  "note": "the gold's sizes and joints run on this engine with the strict rules"}
@@ -622,12 +615,13 @@ def render_job(study, work):
     with open(os.path.join(work, "study.csv"), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["variant", "label", "status"] + ["%s_kg_m2" % g for g in GROUPS] +
-                   ["total_kg_m2", "delta_vs_strict_kg_m2", "governing_check", "governing_dc", "full_runs", "note"])
+                   ["total_kg_m2", "%s_nominal_kg_m2_not_in_total" % BY_OTHERS, "delta_vs_strict_kg_m2",
+                    "governing_check", "governing_dc", "full_runs", "note"])
         for r in rows:
             k = r.get("kg_m2") or {}
             g = r.get("governing") or [None, None, None, None]
             w.writerow([r["name"], r.get("label"), r.get("status")] + [k.get(x, "") for x in GROUPS] +
-                       [k.get("total", ""), r.get("delta_vs_strict_kg_m2", ""),
+                       [k.get("total", ""), k.get(BY_OTHERS, ""), r.get("delta_vs_strict_kg_m2", ""),
                         ("%s %s %s" % (g[1], g[2], g[3] or "")).strip() if g[0] is not None else "",
                         round(g[0], 3) if g[0] is not None else "", r.get("n_full_runs", ""),
                         r.get("note") or r.get("error") or ""])
@@ -762,7 +756,8 @@ def _waterfall(study):
 
 def _table(rows):
     h = ['<div class="wrap"><table><tr><th class="l">variant</th><th class="l">status</th>'] + \
-        ["<th>%s</th>" % g for g in GROUPS] + ["<th>total kg/m²</th><th>vs strict</th><th class='l'>governing check</th></tr>"]
+        ["<th>%s</th>" % g for g in GROUPS] + ["<th>total kg/m²</th><th>purlins / girts by others (nominal, not in "
+                                               "total)</th><th>vs strict</th><th class='l'>governing check</th></tr>"]
     for r in rows:
         k = r.get("kg_m2") or {}
         s = str(r.get("status") or "")
@@ -773,11 +768,12 @@ def _table(rows):
         d = r.get("delta_vs_strict_kg_m2")
         ds = "" if d is None or r["name"] == "strict" else '<span class="%s">%+.2f</span>' % ("neg" if d < 0 else "pos", d)
         h.append('<tr class="%s"><td class="l">%s<div class="muted">%s</div></td><td class="l">%s</td>%s<td><b>%s</b></td>'
-                 '<td>%s</td><td class="l muted">%s</td></tr>'
+                 '<td class="muted">%s</td><td>%s</td><td class="l muted">%s</td></tr>'
                  % (cls, html.escape(r.get("label") or r["name"]),
                     html.escape((r.get("note") or "")[:220]) if s != "n/a" else "", _tag(s),
                     "".join("<td>%s</td>" % (("%.2f" % k[g_]) if k.get(g_) else "&ndash;") for g_ in GROUPS),
-                    ("%.2f" % k["total"]) if k.get("total") else "&ndash;", ds, gov))
+                    ("%.2f" % k["total"]) if k.get("total") else "&ndash;",
+                    ("%.2f" % k[BY_OTHERS]) if k.get(BY_OTHERS) else "&ndash;", ds, gov))
     h.append("</table></div>")
     return "".join(h)
 
@@ -788,10 +784,11 @@ def _members(study):
         return ""
     consts = sorted({c for r in rows for c in r["members"]})
     h = ['<div class="wrap"><table><tr><th class="l">variant</th>'] + ["<th class='l'>%s</th>" % c for c in consts] + \
-        ["<th class='l'>purlin / girt</th></tr>"]
+        ["<th class='l'>purlin / girt (by others)</th></tr>"]
     for r in rows:
         sec = r.get("secondary") or {}
-        pg = "%s / %s" % ((sec.get("purlin") or {}).get("section", ""), (sec.get("girt") or {}).get("section", ""))
+        pg = " / ".join(sorted({str(x.get("section")) for x in sec.get("records") or [] if x.get("section")})) or \
+            "%s / %s" % ((sec.get("purlin") or {}).get("section", ""), (sec.get("girt") or {}).get("section", ""))
         h.append("<tr><td class='l'>%s</td>%s<td class='l'>%s</td></tr>" % (
             html.escape(r["label"]), "".join("<td class='l' style='font-family:var(--mono);font-size:.8rem'>%s</td>"
                                              % html.escape(r["members"].get(c, "")) for c in consts), html.escape(pg)))
@@ -813,7 +810,9 @@ def html_page(studies):
              "<h1>How each Indian PEB practice changes the steel of a shed</h1>",
              "<p>Each variant is auto-sized by the same deterministic sizer (steel_engine/peb_autosize.py): every member, "
              "station, joint, Section 12 check, analysis gate, sway limit and &lambda;<sub>cr</sub> &ge; 5 must pass "
-             "(india_seismic_gates.design_status), and the lightest plates found are kept. kg/m² of plan area. "
+             "(india_seismic_gates.design_status), and the lightest plates found are kept. kg/m² of plan area, "
+             "designed steel: the purlins and girts are designed by others (manufacturer load-span tables), keep "
+             "their declared sections in every variant and are shown apart (nominal), not in the total. "
              "Rows in red are <b>not compliant</b> with the Indian Standards as written; they are shown because they "
              "are common practice, so a design engineer can see what each shortcut buys.</p>",
              "<div class='legend'>%s</div>" % "".join("<span><i style='background:%s'></i>%s</span>" % (COLORS[g], g)
@@ -835,7 +834,8 @@ def html_page(studies):
     parts.append("<p class='muted'>Basis and limits: on every slab base the plate thickness and the anchor diameter "
                  "are sized for each design (plan size and anchor layout as declared; the plates are in the take-off); "
                  "gusseted fixed bases keep the published plates and gussets; shear keys are sized for 1.2 Vd; member "
-                 "taper layout, splice positions, purlin spacing and fly-brace layout are those of the published "
+                 "taper layout, splice positions, purlin / girt sections and spacing and fly-brace layout are those "
+                 "of the published "
                  "design; plate thicknesses from a commercial list (IS 1730 is not in the corpus); bolts and welds are "
                  "not weighed (as in the published take-off).</p>")
     parts.append("</main></body></html>")
@@ -937,7 +937,8 @@ def contract(jobs, jobs_root, solar=True):
     once, no analysis)."""
     out = {"contract": "peb_lever_study", "version": CONTRACT_VERSION,
            "options": {"ladders": ["full", "short"], "stop_after_min": True, "resume": True, "control": True,
-                       "init_margins": True, "solar": True, "cfs_python": True, "spec_from_cfg": True,
+                       "init_margins": True, "solar": True, "cfs_python": False, "spec_from_cfg": True,
+                       "purlins_girts": "by_others",
                        "progress_json": True, "max_runs_default": 8},
            "progress": {"prefix": PROGRESS_PREFIX, "events": ["plan", "variant", "resumed", "row", "budget",
                                                               "job_done", "done"]},
@@ -983,26 +984,13 @@ def _print_contract(c):
                 log("     %-24s %-14s %s" % (r["name"], r["compliance"], r["label"]))
 
 
-def check_cfs_python(py, cfs_root):
-    """The CFS interpreter can import the CFS engine (one short child, before any sizing)."""
-    import subprocess
-    code = "import sys; sys.path.insert(0, %r); import india_cfs_members, is811_sections" % os.path.join(cfs_root,
-                                                                                                       "steel_engine")
-    try:
-        r = subprocess.run([py, "-I", "-c", code], capture_output=True, text=True, timeout=300)
-    except OSError as e:
-        raise SystemExit("--cfs-python %s cannot be run: %s" % (py, e))
-    if r.returncode:
-        raise SystemExit("--cfs-python %s cannot import the CFS engine in %s: %s"
-                         % (py, cfs_root, ((r.stderr or "").strip().splitlines() or ["?"])[-1]))
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", action="append", default=[])
     ap.add_argument("--jobs-root", default="/home/claude/gold_var/jobs_hr")
     ap.add_argument("--work", default="/home/claude/gold_var/study")
-    ap.add_argument("--cfs-root", default="/home/claude/gold_var/cfs_fw")
+    ap.add_argument("--cfs-root", default="",
+                    help="deprecated (2026-12), ignored: the CFS engine is no longer run (purlins / girts by others)")
     ap.add_argument("--published-root", default="/home/claude/gold_var/jobs_hr")
     ap.add_argument("--variants", default="")
     ap.add_argument("--max-runs", type=int, default=8)
@@ -1025,7 +1013,7 @@ def main():
                          "<jobs-root>/<job>/cfg.py")
     ap.add_argument("--json", action="store_true", help="with --list-variants: one JSON document")
     ap.add_argument("--cfs-python", default="",
-                    help="the interpreter of the CFS engine for the purlin / girt design (default: this one)")
+                    help="deprecated (2026-12), ignored: the CFS engine is no longer run (purlins / girts by others)")
     ap.add_argument("--progress-json", action="store_true",
                     help="also print one '%s{json}' line per progress event" % PROGRESS_PREFIX)
     a = ap.parse_args()
@@ -1039,9 +1027,9 @@ def main():
             _print_contract(c)
         return
     os.makedirs(a.work, exist_ok=True)
-    if a.cfs_python and not a.render:
-        check_cfs_python(a.cfs_python, a.cfs_root)
-        A.CFS_PY = a.cfs_python
+    if a.cfs_python or a.cfs_root:
+        log("note: --cfs-python / --cfs-root are deprecated and ignored (2026-12): the purlins and girts are designed "
+            "by others; the study keeps their declared sections and never runs the CFS engine")
     if not a.render:
         for job in a.job:
             if budget_spent(a):

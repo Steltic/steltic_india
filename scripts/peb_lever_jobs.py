@@ -16,8 +16,8 @@ A job spec tells steel_engine/peb_autosize.py which module-level constants of th
   dado_height_mm brick dado height (the 'H150_with_dado_check' switch)
   seismic        zone, I, the R constants {CONST: 'x' | 'y'} and the frame route ('OMRF' / 'SMRF_IS18168')
   Lr_const       the roof imposed-load constant (market-practice bundle)
-  secondary      the CFS secondary script and its constants (the purlin / girt dicts are read from the script),
-                 the non-permanent dead loads (collateral, PV, kN/m2) and the purlin span
+  (secondary     removed 2026-12: the purlins and girts are designed by others and keep the job's declared sections,
+                 so the sizer needs no secondary script; a spec that still has the key is accepted and the key ignored)
   brace          the brace constant (resized by the rod switch only)
 """
 
@@ -85,9 +85,6 @@ JOB_SPECS = {
         "frame_line": 5, "base": "pinned", "dado_height_mm": 3000.0,
         "seismic": {"zone": "II", "I": 1.0, "R_consts": {"R_Y": "y", "R_X": "x"}, "route": "OMRF"},
         "Lr_const": "LR",
-        "secondary": {"script": "secondary/secondary_is801.py",
-                      "consts": {"purlin": "PURLIN", "girt": "GIRT", "fy": "FY"},
-                      "nonpermanent": {"collateral": 0.15}, "span_mm": 7500.0},
         "brace": {"const": "BRACE"},
         "solar": {"pv_kNm2": 0.15, "evidence_job": "IN_Ex5_PEB_rooftop_solar_check_Bengaluru",
                   "cfg_append": SOLAR_GUST_APPEND},
@@ -106,9 +103,6 @@ JOB_SPECS = {
         "frame_line": 6, "base": "fixed", "dado_height_mm": 3000.0,
         "seismic": {"zone": "III", "I": 1.0, "R_consts": {"R_Y": "y", "R_X": "x"}, "route": "SMRF_IS18168"},
         "Lr_const": "LR",
-        "secondary": {"script": "secondary/secondary_is801.py",
-                      "consts": {"purlin": "PURLIN", "girt": "GIRT", "fy": "FY"},
-                      "nonpermanent": {"collateral": 0.25, "pv": 0.15}, "span_mm": 9000.0},
         "brace": {"const": "BRACE"},
     },
     "IN_Ex3_PEB_crane_shed_10t_Nagpur": {
@@ -124,9 +118,6 @@ JOB_SPECS = {
         "frame_line": 4, "base": "fixed", "dado_height_mm": None,
         "seismic": {"zone": "II", "I": 1.0, "R_consts": {"R_Y": "y", "R_X": "x"}, "route": "OMRF"},
         "Lr_const": "LR",
-        "secondary": {"script": "secondary/secondary_is801.py",
-                      "consts": {"purlin": "PURLIN", "girt": "GIRT", "fy": "FY"},
-                      "nonpermanent": {"collateral": 0.10}, "span_mm": 7500.0},
         "brace": {"const": "BRACE"},
     },
     "IN_Ex4_PEB_warehouse_SMRF_Zone4_NCR": {
@@ -142,9 +133,6 @@ JOB_SPECS = {
         "frame_line": 6, "base": "fixed", "dado_height_mm": 3000.0,
         "seismic": {"zone": "IV", "I": 1.0, "R_consts": {"R_Y": "y", "R_X": "x"}, "route": "SMRF_IS18168"},
         "Lr_const": "LR",
-        "secondary": {"script": "secondary/secondary_is801.py",
-                      "consts": {"purlin": "PURLIN", "girt": "GIRT", "fy": "FY"},
-                      "nonpermanent": {"collateral": 0.20}, "span_mm": 7500.0},
         "brace": {"const": "BRACE"},
     },
 }
@@ -161,7 +149,5 @@ TEMPLATE = {
     "frame_line": 1, "base": "pinned", "dado_height_mm": 3000.0,
     "seismic": {"zone": "II", "I": 1.0, "R_consts": {"R_Y": "y", "R_X": "x"}, "route": "OMRF"},
     "Lr_const": "LR",
-    "secondary": {"script": "secondary/secondary_is801.py", "consts": {"purlin": "PURLIN", "girt": "GIRT", "fy": "FY"},
-                  "nonpermanent": {"collateral": 0.15}, "span_mm": 7500.0},
     "brace": {"const": "BRACE"},
 }

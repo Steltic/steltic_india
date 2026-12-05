@@ -1,12 +1,20 @@
 """peb_report.py -- PEB (2026-10) section of report.html: the stepped tapered members, station checks, restraints,
-joints and splices, flange braces, frame stability, tonnage, the secondary members designed with IS 801, and the
-deliverables (reactions, BOM, anchor bolt plan, STAAD export)."""
+joints and splices, flange braces, frame stability, tonnage, the purlins and girts (positioned here, design by others),
+and the deliverables (reactions, BOM, anchor bolt plan, STAAD export)."""
 from __future__ import annotations
 
 import html
 import os
 
 import sections as S
+
+# owner decision 2026-12: purlins and girts are positioned only; their design is by others
+DT5_TEXT = ("purlins and girts positioned at the declared spacing with the declared section; their design is by others "
+            "(manufacturer load-span tables); their positions are assumed to restrain the frame and their self-weight "
+            "is included")
+RESTRAINT_ASSUMPTION = ("The restraint the purlins and girts (outer flange) and the fly braces (inner flange) give the "
+                        "frame at these positions is an assumption of this design (the LTB lengths of Steltic design "
+                        "ruling D-T1): it is to be confirmed by the purlin / girt designer.")
 
 OWNER_RULINGS = [
     ("D-T1", "LTB of a tapered member segment by segment between restraints, with the section at the critical "
@@ -16,7 +24,7 @@ OWNER_RULINGS = [
     ("D-T3", "doubly symmetric welded sections only"),
     ("D-T4", "OCBF / SCBF braces KL/r <= 120 / 160 and tension share 30-70 % (IS 800 12.7.2 / 12.8.2): no tension-only "
              "rods in the seismic bracing; angles or CHS designed for compression"),
-    ("D-T5", "Z purlins and girts designed with the CFS engine's IS 801 / IS 811 checks"),
+    ("D-T5", DT5_TEXT),
     ("D-T6", "IS 800 12.4.2 complete-penetration welds for the connection welds; flange-to-web welds are fillets "
              "(IS 800 10.5)"),
     ("D-T7", "knee and apex joints designed for 1.2 Mp of the section at the joint face"),
@@ -34,7 +42,7 @@ TRUSS_RULINGS = [
     ("D-T4", "OCBF braces KL/r <= 120 and tension share 30-70 % (IS 800 12.7.2): no tension-only rods in the seismic "
              "bracing; the wall braces are CHS designed for compression (single angles cannot meet KL/r <= 120 over "
              "the wall diagonals)"),
-    ("D-T5", "Z purlins and girts designed with the CFS engine's IS 801 / IS 811 checks"),
+    ("D-T5", DT5_TEXT),
     ("D-T6", "IS 800 12.4.2 complete-penetration welds for the connection welds of the frames (the knee gussets and "
              "the truss seat on the column)"),
     ("D-T10", "knee-braced truss portal (IS 800 12.10.2.1): the truss is pinned on the column cap and reaches the "
@@ -294,6 +302,29 @@ def _peb_head(cfg, pkg, peb):
     return out
 
 
+def _by_others(cfg, pkg):
+    """The purlins and girts (owner decision 2026-12): positioned by this design, designed by others -- listed as
+    by-others scope with the declared section, spacing and nominal mass; no check, no D/C."""
+    recs = [r for r in ((pkg or {}).get("secondary_by_others") or []) if isinstance(r, dict)]
+    if not recs:
+        recs = [r for r in ((cfg or {}).get("peb_secondary") or []) if isinstance(r, dict)]
+    if not recs:
+        return []
+    rows = [[r.get("id"), r.get("kind"), r.get("section"), _f((r.get("span_mm") or 0) / 1000.0, 2)
+             if r.get("span_mm") else "—", _f(r.get("spacing_mm"), 0) if r.get("spacing_mm") else "—",
+             r.get("continuity") or "—", _f(r.get("mass_kg"), 0), "by others"] for r in recs]
+    out = ["<h3>Purlins and girts: design by others</h3>",
+           "<p>Scope by others. The purlins and girts are positioned by this design at the declared spacing with the "
+           "declared section (Steltic design ruling D-T5); they are not designed or checked here: their design is by "
+           "others, from the manufacturer's load-span tables. This design assumes that they restrain the frame "
+           "flanges at their positions (and, with the fly braces, set the LTB lengths of the rafters and columns), "
+           "and their self-weight is in the dead load. The purlin / girt designer is to confirm the sections for the "
+           "loads of this building and that the purlins, girts and fly braces provide the restraint assumed.</p>",
+           _tab(["member", "kind", "section (declared)", "span (m)", "spacing (mm)", "continuity", "mass (kg, nominal)",
+                 "design"], rows)]
+    return out
+
+
 def _common(cfg, pkg, root, peb, out, truss=False):
     # restraints
     fb = cfg.get("flange_braces") or {}
@@ -305,6 +336,7 @@ def _common(cfg, pkg, root, peb, out, truss=False):
         rrows.append(["column (m above the base)", ", ".join(_f(x / 1000.0, 2) for x in (fb.get("column") or {}).get("girts_mm") or []),
                       ", ".join(_f(x / 1000.0, 2) for x in (fb.get("column") or {}).get("fly_braces_mm") or [])])
         out.append(_tab(["member", "outer flange (purlins / girts)", "inner flange (fly braces)"], rrows))
+        out.append("<p><b>Restraint assumption:</b> %s</p>" % _e(RESTRAINT_ASSUMPTION))
     # joints, splices, flange braces, stability
     crow = []
     for c in (pkg.get("connections") or []):
@@ -326,14 +358,34 @@ def _common(cfg, pkg, root, peb, out, truss=False):
         out.append(_tab(["member", "kind", "section", "D/C", "mass (kg)", "design"], [
             [s_.get("id"), s_.get("kind"), s_.get("section"), _f(s_.get("DC"), 3), _f(s_.get("mass_kg"), 0),
              s_.get("source") or s_.get("check") or "IS 800"] for s_ in sec]))
+    out.extend(_by_others(cfg, pkg))
     # tonnage
     tn = peb.get("tonnage") or {}
     if tn:
         kg, kgm2 = tn.get("kg") or {}, tn.get("kg_per_m2") or {}
         out.append("<h3>Steel take-off</h3>")
-        out.append(_tab(["group", "kg", "kg/m2 of plan"], [[k, _f(v, 0), _f(kgm2.get(k), 2)] for k, v in kg.items()]
-                        + [["TOTAL", _f(tn.get("total_kg"), 0), _f(kgm2.get("total"), 2)]]))
-        out.append("<p>Plan area %s m2. %s</p>" % (_f(tn.get("plan_area_m2"), 0), _e(tn.get("basis"))))
+        bo = tn.get("secondary_by_others") or {}
+        if "secondary" in kg and not bo:
+            # a package made before 2026-12: its 'secondary' group (the purlins and girts) is shown apart
+            kg, kgm2 = dict(kg), dict(kgm2)
+            bo = {"label": "secondary – by others (nominal)", "kg": kg.pop("secondary"),
+                  "kg_per_m2": kgm2.pop("secondary", None)}
+            tot_kg = sum(float(v or 0.0) for v in kg.values())
+            area = float(tn.get("plan_area_m2") or 0.0)
+            kgm2["total"] = round(tot_kg / area, 2) if area else None
+            tot = [_f(tot_kg, 0), _f(kgm2["total"], 2)]
+        else:
+            tot = [_f(tn.get("total_kg"), 0), _f(kgm2.get("total"), 2)]
+        rows = [[k, _f(v, 0), _f(kgm2.get(k), 2)] for k, v in kg.items()] + [["TOTAL (designed steel)"] + tot]
+        if bo:
+            rows.append([bo.get("label") or "secondary – by others (nominal)", _f(bo.get("kg"), 0),
+                         _f(bo.get("kg_per_m2"), 2)])
+        out.append(_tab(["group", "kg", "kg/m2 of plan"], rows))
+        out.append("<p>Plan area %s m2. %s%s</p>" % (
+            _f(tn.get("plan_area_m2"), 0), _e(tn.get("basis")),
+            "" if not bo else ". The purlins and girts are designed by others (manufacturer load-span tables): their "
+                              "nominal mass, from the declared sections, is listed on its own line and is not in the "
+                              "designed total"))
         # MSME (2026-10): a sourced typical range for comparable buildings (cfg['tonnage_benchmark'] = {lo_kg_m2,
         # hi_kg_m2, basis, source}), printed next to this building's total
         bm = cfg.get("tonnage_benchmark") or {}

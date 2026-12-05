@@ -17,7 +17,9 @@ section 8). The gold solutions IN_Ex1 … IN_Ex5 state the job-level consequence
   girders) are tied like the eaves. The roof bracing itself is designed as a statically determinate girder
   (`secondary_members`), not as analysis members.
 - **Restraints (D-T1).** Purlins and girts restrain the outer flange; fly braces restrain the inner flange at the
-  positions declared in `cfg['flange_braces']`. The fly brace is checked for the IS 800 8.3.2 restraint force and as
+  positions declared in `cfg['flange_braces']`. Since 2026-12 the purlins and girts are designed by others, so this
+  restraint is an assumption of the frame design that the purlin / girt designer is to confirm (the report says so).
+  The fly brace is checked for the IS 800 8.3.2 restraint force and as
   a single-angle strut (7.5.1.2). Its stiffness is not checked: IS 800 gives a force, not a stiffness requirement.
 - **End plates.** Moment capacity by IS 800 10.3.5 / 10.4.7 (bolt tension with prying) and the 8.2.1.2 plate strip:
   the sum of the row forces times their lever arms over the declared tension rows.
@@ -42,10 +44,13 @@ section 8). The gold solutions IN_Ex1 … IN_Ex5 state the job-level consequence
   crane frame case (vertical with impact, the R e moments and surge, gamma 1.0) on the sway model, against the IS 800
   Table 6 limit for the relative displacement between rails. It is reported in `crane_sway.rail_spread` and is not a
   gate.
-- **Tonnage.** The take-off (`calc_package['peb']['tonnage']`) is built from three parts:
+- **Tonnage.** The take-off (`calc_package['peb']['tonnage']`) of the designed steel is built from three parts:
   - the analysis members, from their plate areas;
-  - the declared secondary records: IS 801 purlins and girts with their laps, and the roof-girder struts;
+  - the declared roof-girder struts;
   - a plate take-off of the declared connections (`peb_connection_mass_kg`).
+
+  The purlins and girts (design by others since 2026-12) are a separate line, "secondary – by others (nominal)"
+  (`tonnage['secondary_by_others']`), from the declared sections and laps; it is not in the designed kg/m2 total.
   Fly braces, sag rods, bridging, cleats, welds and bolts are not weighed. They are in the roof dead load as an EOR
   allowance.
 
@@ -59,7 +64,7 @@ section 8). The gold solutions IN_Ex1 … IN_Ex5 state the job-level consequence
 | Dynamic wind of a low, flexible shed (f1 < 1 Hz) | IS 875-3 9.1 (b) and 10.2: the gust factor on the frame's across-ridge force, with the walls of the member cases scaled to it. Across-wind (10.3) is for tall buildings and is recorded as not applicable (EOR) |
 | Fatigue detail category (IS 800 Table 26 is OCR-illegible in the corpus) | Declared by the EOR from the printed table, VERIFY (IN_Ex3) |
 | Anchor bond, pedestal bearing, Ec | IS 456 (outside the corpus): EOR inputs with VERIFY. Foundations are delegated with the reactions |
-| Cold-formed zed bending | IS 801:1975 with IS 811 sections. A lipped zed is designed about its geometric axis only with a declared `zed_basis` (sheeting through-fastened to one flange, the free flange held by sag rods and fly braces); principal-axis bending is not implemented. Lapped purlins are continuous beams with the laps at 2 EI |
+| Cold-formed zed bending | Not designed here since 2026-12 (purlins and girts by others, manufacturer load-span tables). Before: IS 801:1975 with IS 811 sections. A lipped zed is designed about its geometric axis only with a declared `zed_basis` (sheeting through-fastened to one flange, the free flange held by sag rods and fly braces); principal-axis bending is not implemented. Lapped purlins are continuous beams with the laps at 2 EI |
 | IS 811 section range | IS 811 tabulates zeds to 250 mm deep. Deeper proprietary purlins are outside the corpus, which is why 9 m bays (IN_Ex2) need close spacing |
 | IS 1893 (Part 4), industrial structures | Not in the corpus. The portals use the IS 1893 (Part 1) Table 9 building rows |
 | Zone or Vb of a town not tabulated, where Fig. 1 is image-only | Ruling R5 site proxy (a tabulated town close by, VERIFY), or a corpus Fig. 1 reading record where one exists |
@@ -71,7 +76,7 @@ section 8). The gold solutions IN_Ex1 … IN_Ex5 state the job-level consequence
 | D-T2 Zones III-V | Route B: IS 18168:2023 adopted voluntarily (`apply_is18168`). E350 B0 (5.2(a)), Table 2 limits with b = bf/2 for welded flanges, Ry, 9.3 fixed bases at 1.1 Ry Mpc, 9.4 minimum base moment, 6.5 splices at 1.8 x and >= 3 db (see D-T9), 7.2 KL/r < 75, 8.4 beam-column connections (the PEB knees) for 1.1 Ry fy Zpb. The E250 material row keeps its IS 800 E250B form |
 | D-T3 monosymmetric sections | Doubly symmetric only |
 | D-T4 tension-only rods | Not used. Braces are CHS or WPB designed for compression |
-| D-T5 purlins and girts | Designed with the CFS engine (IS 801) and imported into the HR package |
+| D-T5 purlins and girts | Rewritten 2026-12: positioned at the declared spacing with the declared section; their design is by others (manufacturer load-span tables); their positions are assumed to restrain the frame and their self-weight is included. (Before: designed with the CFS engine, IS 801, and imported into the HR package.) |
 | D-T6 scope of IS 800 12.4.2 | Complete-penetration welds for connection welds only; flange-to-web welds are fillets |
 | D-T7 Mp at a tapered joint face | 1.2 Mp of the section at the joint face, at the knees and the apex, in either sign. Rafter splices take the factored moment of both signs (x 1.80 under IS 18168 6.5) |
 | D-T8 IS 18168 wording in IN_Ex9 | Not part of this release (IN_Ex9 results are unchanged) |
