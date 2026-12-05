@@ -40,3 +40,15 @@ def test_2007_crane_eq_unchanged():
     cs = _combos("2007")
     eq = {round(c["fC"], 2) for c in cs if c.get("lateral_kind") == "EQ" and c.get("crane")}
     assert eq == {1.05, 0.53}
+
+
+def test_2026_crane_eq_rows_pass_the_table4_validator():
+    """The R4 crane-leading row must not be blocked at preflight (found on the Ex3 crane shed rerun, Dec 2026)."""
+    import india_loads as L
+    for ed in ("2026", "2007"):
+        cs = _combos(ed)
+        errs = [m for sev, m in L.validate_table4(cs, {"is800_edition": ed}) if sev == "ERROR"]
+        assert not errs, errs[:3]
+    row = {"label": "1.2DL+1.2CL+1.2EQ_X", "fD": 1.2, "fL": 0.0, "fC": 1.2, "fE": 1.2, "lateral_ref": "EQ_X"}
+    assert [s for s, _ in L.validate_table4([row], {"is800_edition": "2007"})] == ["ERROR"]
+    assert not L.validate_table4([row], {"is800_edition": "2026"})
