@@ -3340,7 +3340,7 @@ def autosize(job_dir, spec, rules, work_dir, *, name, cfs_root=None, extra_overr
             conn_prev = (json.load(open(os.path.join(run_dir, "result.json"))).get("connection_design") or {})
             ev = Evaluator(lm, spec, conn_prev, margins, x_gold)
             x_from = best["x"] if best else x_last
-            if lm.class26 and not best:
+            if getattr(lm, "class26", None) and not best:
                 x_from = compact_start(lm, x_from, log_fn=log_fn)
             tl = time.time()
             x_new, e = local_optimize(ev, x_from, groups, spec, log_fn=log_fn)
