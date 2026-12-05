@@ -48,7 +48,11 @@ The member resistance is now the 13.2 gross-section yield, as on the 2007 path. 
 
 The web fibres are now taken at tw/2 from the minor axis. A box's webs stay at b/2, and a channel still uses its full width.
 
-This was found while tracing the Ex1 / Ex3 WI300 wind posts (D/C 1.37–1.48 under 2026 against 0.37–0.43 under 2007). It does not change those D/C values. The posts are governed by the minor-axis term (span minor moment about 34.6 kNm against the semi-compact Mdy = Sy·fy/γm0 ≈ 27.5 kNm). Why 2007 reports 0.4 is still an open review item.
+This was found while tracing the Ex1 / Ex3 WI300 gable corner columns (D/C 1.37–1.48 under 2026 against 0.37–0.43 in the 2007 gold). It does not change those D/C values, and they are not an edition effect:
+
+- The current engine gives 1.45 for the same Ex1 column under **2007** too.
+- The gold force file has no in-span moments on these columns. The current engine applies the girt wind loads of both walls as in-span moments (minor-axis span moment about 34.6 kNm against the semi-compact Mdy ≈ 27.5 kNm).
+- So the gold predates the span-moment loading, and these columns are under-sized for the biaxial girt loads under either edition.
 
 ## Tests
 
