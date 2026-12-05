@@ -1683,6 +1683,10 @@ def design_india(name, cfg, outdir):
     # (ltb_c1 'gradient'), tension-rod braces (bracing 'tension_rods') and the element-input dump of peb_autosize
     import peb_levers as _PL
     _c1map = _PL.c1_gradient_map(cfg, _peb, envt) if (_PB is not None and _peb) else {}
+    from is800_edition import design_edition as _ed26
+    # IS 800:2026 (owner rulings R1 / R3, Dec 2026): Table 14 fm and Annex E c1 over each restrained segment of
+    # the tapered members, from the chain diagram; c1_by_combo (the 2007 lever) is not used on that path.
+    _segmap = _PL.segment_diagram_map(cfg, _peb, envt) if (_PB is not None and _peb and _ed26(cfg) == "2026") else {}
     _rods = _PL.rods_allowed(cfg)[0]
     _dump = {} if _PL.rules(cfg).get("_dump_element_inputs") else None
     # PEB-LEVERS: end
@@ -1699,6 +1703,8 @@ def design_india(name, cfg, outdir):
             mem = _member_input_record(cfg, t, kind, sec, reg[t][2], reg[t][3], length[t], role)
             if t in _c1map:                                         # PEB-LEVERS: per-combination C1 (gradient)
                 mem["c1_by_combo"] = _c1map[t]
+            if t in _segmap:
+                mem["ltb_segment_diagrams"] = _segmap[t]
             if _rods and kind == "brace" and _PL.is_rod(sec):       # PEB-LEVERS: tension-only rod brace
                 res = _PL.rod_member_result(mem, recs)
             else:

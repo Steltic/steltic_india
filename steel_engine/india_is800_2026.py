@@ -503,12 +503,12 @@ def ltb_segment_capacity(p, length, member, cf, fy, *, sign, section_class, weld
     declared_fm, declared_c1 = member.get("fm"), member.get("c1")
     load = member.get("span_load_type")
     seg_diagrams = ((member.get("ltb_segment_diagrams") or {}).get(cf.get("combo")) or {}).get(sign)
-    windows, basis = [], None
     if seg_diagrams:
-        # A longer restrained segment spanning several elements (PEB chains): its own diagram(s).
-        windows = [(tuple(d), None) for d in seg_diagrams]
-        basis = "restrained-segment diagram over the member chain"
-    elif length >= L*(1 - 1e-6) - 1e-6:
+        return _chain_segment_capacity(p, length, member, fy, seg_diagrams, section_class=section_class,
+                                       welded=welded, support=support, load=load, declared_fm=declared_fm,
+                                       declared_c1=declared_c1)
+    windows, basis = [], None
+    if length >= L*(1 - 1e-6) - 1e-6:
         if length > L*(1 + 1e-3):
             basis = "restrained length exceeds the element: diagram unresolved, fm = c1 = 1.0"
         else:
@@ -572,6 +572,103 @@ def ltb_segment_capacity(p, length, member, cf, fy, *, sign, section_class, weld
     if notes:
         out["table14_note"] = " ".join(notes)
     return out
+
+
+def segment_candidates(points):
+    """Parabolas (Ma, Mb, f) describing a sampled segment diagram [(t, M)], t in [0, 1], and whether they fit.
+
+    The free moment is read at mid-length and at each interior extreme; a candidate fits when it reproduces every
+    sample within 10 % of the largest moment.  Returns (fitting candidates, all candidates)."""
+    pts = sorted((float(t), float(m)) for t, m in points)
+    if len(pts) < 2:
+        return [], []
+    ma, mb = pts[0][1], pts[-1][1]
+    mx = max(abs(m) for _, m in pts) or 1.0
+
+    def at(t):
+        for (t0, m0), (t1, m1) in zip(pts, pts[1:]):
+            if t0 - 1e-9 <= t <= t1 + 1e-9:
+                return m0 if t1 <= t0 else m0 + (m1 - m0)*(t - t0)/(t1 - t0)
+        return pts[-1][1]
+    cands = [(ma, mb, at(0.5) - 0.5*(ma + mb))]
+    inner = [m for t, m in pts[1:-1]]
+    if inner:
+        hi, lo = max(inner), min(inner)
+        if hi > max(ma, mb):
+            cands.append((ma, mb, _free_from_extreme(ma, mb, hi)))
+        if lo < min(ma, mb):
+            cands.append((ma, mb, _free_from_extreme(ma, mb, lo)))
+    fits = [c for c in cands
+            if max(abs(c[0]*(1 - t) + c[1]*t + 4*c[2]*t*(1 - t) - m) for t, m in pts) <= 0.10*mx]
+    return fits, cands
+
+
+def _chain_segment_capacity(p, length, member, fy, seg_diagrams, *, section_class, welded, support, load,
+                            declared_fm, declared_c1):
+    """D-T1 / Table 14 for an element whose restrained segment runs along a member chain (PEB tapered members).
+
+    fm and c1 come from the segment diagram; the resistance is that of this element's (or station's) section over
+    the restrained length, checked against this element's own moment (no rescaling)."""
+    best, notes = None, []
+    for entry in seg_diagrams:
+        if isinstance(entry, dict):
+            fits, _ = segment_candidates(entry.get("points") or [])
+        else:
+            fits = [tuple(entry)]
+        if not fits:
+            notes.append("Segment diagram is not a Table 14 shape: fm = c1 = 1.0.")
+            fits = [None]
+        for c in fits:
+            t14 = (table14_factors(*c, load) if c is not None else
+                   dict(fm=1.0, kc=1.0, row="1 (diagram not resolved)", ratio=None, c1=1.0, note=None))
+            fm = float(declared_fm) if declared_fm is not None else t14["fm"]
+            c1 = float(declared_c1) if declared_c1 is not None else t14["c1"]
+            cap = ltb_moment_capacity(p, length, fy, section_class=section_class, welded=welded, support=support,
+                                      fm=fm, c1=c1)
+            if not cap.get("found"):
+                return cap
+            if best is None or cap["Md_Nmm"] < best[0]["Md_Nmm"] - 1e-9:
+                cm = None
+                if c is not None:
+                    cm = (legacy.cm_factor_span_load(*c).get("Cm_table18") if c[2] else legacy.cm_factor(c[0], c[1])["Cm"])
+                best = (cap, t14, fm, c1, c, cm)
+    cap, t14, fm, c1, c, cm = best
+    out = dict(cap, fm=fm, kc=t14["kc"], c1=c1, table14_row=t14["row"], table14_ratio=t14["ratio"],
+               segment_basis="restrained segment along the member chain (D-T1)", segment_diagram=c,
+               segment_ratio=None, CmLT_segment=cm, cite="IS 800:2026 15.2.2, Tables 13–14; Annex E-1.2 and Table 40")
+    notes += [x for x in (t14.get("note"), "Declared fm." if declared_fm is not None else None,
+                          "Declared c1." if declared_c1 is not None else None) if x]
+    if len(seg_diagrams) > 1 or (c is not None and len(segment_candidates(seg_diagrams[0].get("points") or [])[0]
+                                                    if isinstance(seg_diagrams[0], dict) else []) > 1):
+        notes.append("Lowest resistance of the candidate segment diagrams (R2).")
+    if notes:
+        out["table14_note"] = " ".join(dict.fromkeys(notes))
+    return out
+
+
+def tapered_buckling(comp, p, bsec, fy, KLz, KLy, *, process=None, welded=True):
+    """Owner ruling D-T1 on the IS 800:2026 path: a stepped element of a web-tapered member buckles in plane (z)
+    with its member, fcd,z from the member's governing section over KLz applied to this element's area; out of
+    plane (y) the element's own section over KLy.  comp = 14.1.2.1 capacity of the element's own section."""
+    import sections
+    if not comp.get("found"):
+        return comp
+    try:
+        pb = sections.props(bsec, unit_system="N-mm")
+    except KeyError as ex:
+        return dict(comp, found=False, Pd_N=None, note="Buckling section %s not found: %s" % (bsec, ex))
+    cb = compression_capacity(pb, fy, KLz_mm=KLz, KLy_mm=KLy, process=process, welded=welded)
+    if not cb.get("found") or "z" not in (cb.get("axes") or {}) or "y" not in (comp.get("axes") or {}):
+        return dict(comp, found=False, Pd_N=None, note=cb.get("note") or "Buckling-section capacity unavailable.")
+    a_seg = (comp.get("effective_section") or {}).get("A_eff_mm2") or p["A"]
+    a_b = (cb.get("effective_section") or {}).get("A_eff_mm2") or pb["A"]
+    az = dict(cb["axes"]["z"], Pd_N=cb["axes"]["z"]["Pd_N"]*a_seg/a_b, buckling_section=bsec)
+    ay = comp["axes"]["y"]
+    return dict(comp, axes={"z": az, "y": ay}, Pd_N=min(az["Pd_N"], ay["Pd_N"]), Pdz_N=az["Pd_N"],
+                Pdy_N=ay["Pd_N"], KL_over_r_max=max(az["KL_over_r"], ay["KL_over_r"]), buckling_section=bsec,
+                A_segment_mm2=a_seg,
+                buckling_basis="D-T1 (IS 800:2026 14.1.2.1): z from %s over KLz scaled to this element's area "
+                               "(%.0f mm2); y from this element over KLy" % (bsec, a_seg))
 
 
 TABLE19_CITE = "IS 800:2026 16.3.2.2 and Table 19 (uniform loading column)"
@@ -707,7 +804,7 @@ def _bending_record(p, member, cf, fy, tension, comp, lengths):
                 if section_type not in ("I", "CHS", "box"):
                     return unsupported("15.4 shear resistance unavailable for this section.")
                 shear = legacy.shear_capacity(p, fy, axis=axis, welded=member.get("welded"))
-                if shear.get("shear_buckling") and not member.get("support_stiffeners"):
+                if shear.get("shear_buckling") and not _support_stiffened(member):
                     return unsupported("15.4.2 requires a support stiffener assessment.")
                 dc = max(dc, demand/shear["Vd_N"])
         return dict(found=True, dc=dc, ok=dc <= 1, combo=cf.get("combo"), P_N=force, checks=[],
@@ -719,8 +816,16 @@ def _bending_record(p, member, cf, fy, tension, comp, lengths):
     shear_z = legacy.shear_capacity(p, fy, axis="z", welded=welded)
     shear_y = legacy.shear_capacity(p, fy, axis="y", welded=welded)
     vratio = max(abs(cf.get("Vy_N") or 0)/shear_z["Vd_N"], abs(cf.get("Vz_N") or 0)/shear_y["Vd_N"])
+    flanges_only = False
     if shear_z.get("shear_buckling"):
-        return unsupported("15.2.1.1 and 15.4.2 require a slender-web bending/shear assessment.")
+        # 15.2.1.1(a): flanges resist the moment and axial force; the web resists shear only, with the 15.4.2.2(a)
+        # post-critical resistance, which needs transverse stiffeners at the supports.
+        if section_type != "I":
+            return unsupported("15.2.1.1 and 15.4.2 require a slender-web bending/shear assessment.")
+        if not _support_stiffened(member):
+            return unsupported("15.4.2.2(a) post-critical shear requires transverse stiffeners at the supports "
+                               "(declare support_stiffeners).")
+        flanges_only = True
     checks = []
     diagrams, bounded = major_diagrams(cf, member.get("L_mm"))
     cm_z, cm_y = _table19_factors(cf, diagrams, member)
@@ -734,10 +839,16 @@ def _bending_record(p, member, cf, fy, tension, comp, lengths):
         if not y_section["found"] or not z_section["found"]:
             return unsupported("Class 4 effective bending properties required under 10.8.2(d).")
         mdy, mdz = y_section["Md_Nmm"], z_section["Md_Nmm"]
+        fcls = cls
+        if flanges_only:
+            fcls = next((e["class"] for e in sc.get("elements") or [] if "flange" in e["element"]), None)
+            if fcls not in ("plastic", "compact", "semi-compact"):
+                return unsupported("15.2.1.1 needs plastic, compact or semi-compact flanges with a shear-buckling web.")
+            mdz = p["bf"]*p["tf"]*(p["d"] - p["tf"])*fy/legacy.GAMMA_M0_DEFAULT
         length = lengths[0 if sign == "sagging" else 1]
         # Table 14 fm and Annex E c1 from the moment diagram over each restrained segment of this sign.
         if section_type == "I" and length:
-            ltb = ltb_segment_capacity(p, length, member, cf, fy, sign=sign, section_class=cls, welded=welded,
+            ltb = ltb_segment_capacity(p, length, member, cf, fy, sign=sign, section_class=fcls, welded=welded,
                                        support=support, diagrams=diagrams, bounded=bounded)
         else:
             ltb = ltb_moment_capacity(p, length, fy, section_class=cls, welded=welded, support=support)
@@ -747,17 +858,22 @@ def _bending_record(p, member, cf, fy, tension, comp, lengths):
         ml = ltb.get("Md_Nmm") or mdz
         if ltb.get("segment_ratio") and moment:
             # The governing restrained segment sets the LTB resistance against the member's peak moment.
-            ml = min(moment/ltb["segment_ratio"], mdz)
+            ml = moment/ltb["segment_ratio"]
+        if flanges_only:
+            # The LTB reduction of the whole section applied to the flange-only resistance.
+            whole = supported_moment(p, fy, fcls, support=support)["Md_Nmm"]
+            ml = mdz*min(1.0, ml/whole) if ltb.get("Md_Nmm") else mdz
+        ml = min(ml, mdz)
         # 16.2 limits bending under high shear. Only the directly supported I major-axis case
         # has the flange-only plastic modulus needed to apply the reduction.
-        if vratio > 0.6:
+        if vratio > 0.6 and not flanges_only:
             if cls == "slender" or section_type != "I" or minor or abs(cf.get("Vz_N") or 0) > 0.6*shear_y["Vd_N"]:
                 return unsupported("Combined high shear and biaxial or hollow-section bending requires 16.2 verification.")
             if cls != "semi-compact":
                 mfd = p["bf"]*p["tf"]*(p["d"]-p["tf"])*fy/legacy.GAMMA_M0_DEFAULT
                 mdz = min(mdz-(2*min(vratio, 1)-1)**2*(mdz-min(mfd, mdz)), 1.2*p["Sx"]*fy/legacy.GAMMA_M0_DEFAULT)
                 ml = min(ml, mdz)
-        area = z_section.get("A_eff_mm2", p["A"])
+        area = 2*p["bf"]*p["tf"] if flanges_only else z_section.get("A_eff_mm2", p["A"])
         nd = tension["Td_N"] if force < 0 else area*fy/legacy.GAMMA_M0_DEFAULT
         section_ratio = abs(force)/nd + moment/mdz + minor/mdy
         result = dict(section_dc=section_ratio, section_class=cls, table2=sc, moment_sign=sign, LLT_mm=length, Mdy_Nmm=mdy,
@@ -768,6 +884,10 @@ def _bending_record(p, member, cf, fy, tension, comp, lengths):
                       alpha_LT=ltb.get("alpha_LT"), cite="IS 800:2026 15.2.2, 16.2–16.3, Tables 13–14, 18–19 and 40")
         if ltb.get("table14_note"):
             result["table14_note"] = ltb["table14_note"]
+        if flanges_only:
+            result.update(web_method="15.2.1.1(a): flanges resist moment and axial force; web resists shear with "
+                                     "15.4.2.2(a) post-critical resistance", Mfd_Nmm=mdz, flange_class=fcls,
+                          Vd_web_N=shear_z["Vd_N"], tau_b_MPa=shear_z.get("tau_b_MPa"))
         if cls == "slender":
             result.update(A_eff_mm2=area, Zez_eff_mm3=z_section["Ze_eff_mm3"], Zey_eff_mm3=y_section["Ze_eff_mm3"])
         dc = max(section_ratio, moment/ml, vratio)
@@ -791,6 +911,15 @@ def _bending_record(p, member, cf, fy, tension, comp, lengths):
     return dict(found=True, dc=dc, ok=dc<=1, combo=cf.get("combo"), P_N=force, checks=checks)
 
 
+def _support_stiffened(member):
+    """15.4.2.2(a) proviso. A declared support_stiffeners value governs. A stepped element of a PEB tapered member
+    (buckling_section declared) takes its knee/apex end plates and knee stiffeners as the support stiffeners; the
+    member result flags that assumption."""
+    if member.get("support_stiffeners") is not None:
+        return bool(member["support_stiffeners"])
+    return bool(member.get("buckling_section"))
+
+
 def member_check(member, combo_forces):
     import sections
     sec, grade = member["section"], member.get("grade")
@@ -808,8 +937,7 @@ def member_check(member, combo_forces):
     length = member.get("L_mm")
     if not length or length <= 0 or not combo_forces:
         return dict(result, reason="Positive member length and at least one load combination required.")
-    if member.get("buckling_section") and member["buckling_section"] != sec:
-        return dict(result, reason="Nonprismatic member requires a 2026 stability evaluation over the physical member.")
+    tapered = bool(member.get("buckling_section") and member["buckling_section"] != sec)
     kz, ky = member.get("Kz", 1), member.get("Ky", 1)
     kz = 1 if kz is None else kz
     ky = 1 if ky is None else ky
@@ -823,6 +951,17 @@ def member_check(member, combo_forces):
     comp = compression_capacity(p, fy, KLz_mm=klz, KLy_mm=kly, process=member.get("process"),
                                 welded=member.get("welded"), angle_connection=member.get("angle_connection"),
                                 torsional_buckling=member.get("torsional_buckling"))
+    if tapered:
+        # Owner ruling D-T1 / R3 (Dec 2026): the 2026 code has no tapered-member stability clause; the stepped
+        # element is checked with its own section, Table 14 fm over its restrained segment and in-plane buckling
+        # of the member's governing section.
+        comp = tapered_buckling(comp, p, member["buckling_section"], fy, klz, kly, process=member.get("process"),
+                                welded=bool(member.get("welded", True)))
+        result["flags"].append("Tapered member: Steltic ruling D-T1 stations with IS 800:2026 uniform-member "
+                               "resistances (no 2026 clause for nonprismatic stability).")
+    if member.get("buckling_section") and member.get("support_stiffeners") is None:
+        result["flags"].append("15.4.2.2(a): the knee/apex end plates and knee stiffeners are taken as the "
+                               "transverse stiffeners at the supports; confirm on the connection drawings.")
     if comp.get("found") and any((cf.get("P_N") or 0) > 0 for cf in combo_forces):
         result["flags"].append(comp["note"] + " Confirm this discrepancy for the project.")
         if p.get("section_type") == "I" and "torsional-flexural" not in comp.get("modes", []):

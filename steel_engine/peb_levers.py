@@ -391,6 +391,104 @@ def c1_gradient_map(cfg, peb, envt):
     return out
 
 
+def _segment_points(chain, recs_of, combo, p0, p1):
+    """Sampled bending-moment diagram [(t, M)] over the restrained length [p0, p1] of an ordered chain, t = 0..1,
+    from the element end moments (linear between element ends) and any element span load (free moment at the
+    element mid-length).  None when the chain does not cover the length."""
+    import static_model as SM
+    if p1 <= p0:
+        return None
+    pts = {}
+    covered = []
+    i_free = SM.REC_FIELDS.index("Mmaj_free")
+    for t, a0, a1 in chain:
+        if a1 <= p0 - 1e-6 or a0 >= p1 + 1e-6:
+            continue
+        r = list(recs_of(t).get(combo) or []) + [0.0] * 20
+        Mi, Mj, fr = float(r[4]), float(r[5]), float(r[i_free] or 0.0)
+        at = lambda a: Mi + (Mj - Mi) * ((a - a0) / (a1 - a0) if a1 > a0 else 0.0) +             (4.0 * fr * ((a - a0) / (a1 - a0)) * (1 - (a - a0) / (a1 - a0)) if a1 > a0 else 0.0)
+        lo, hi = max(a0, p0), min(a1, p1)
+        covered.append((lo, hi))
+        for a in (lo, hi) + (((a0 + a1) / 2,) if fr and lo < (a0 + a1) / 2 < hi else ()):
+            pts.setdefault(round((a - p0) / (p1 - p0), 6), at(a))
+    covered.sort()
+    reach = p0
+    for lo, hi in covered:
+        if lo > reach + 1.0:
+            return None
+        reach = max(reach, hi)
+    if reach < p1 - 1.0:
+        return None
+    return sorted(pts.items())
+
+
+def segment_diagram_map(cfg, peb, envt):
+    """{element tag: {combo: {'sagging': [{'points': [(t, M)]}], 'hogging': [...]}}} for the stepped elements of PEB
+    column / rafter chains: the diagram over the restrained length each moment sign uses (D-T1).  Used by the
+    IS 800:2026 member check for the Table 14 fm and the Annex E c1 of that length (owner rulings R1 / R3, Dec
+    2026).  Unlike c1_gradient_map it does not depend on the ltb_c1 lever."""
+    if not peb:
+        return {}
+    els, mems, chains = peb.get("elements") or {}, peb.get("members") or {}, peb.get("chains") or {}
+    fb = (cfg or {}).get("flange_braces") or {}
+    short = {t: e.get("sec_i") != e.get("sec_j") for t, e in els.items()}
+    recs_of = lambda t: (envt.get(t) or {}).get("records") or {}
+    out = {}
+
+    def entry(tl, combo, seg):
+        if not seg:
+            return []
+        pts = _segment_points(tl, recs_of, combo, seg[0], seg[1])
+        return [{"points": pts, "span_mm": [seg[0], seg[1]]}] if pts else []
+    for cid, ch in chains.items():
+        if ch.get("kind") != "column":
+            continue
+        tl = []
+        for mid in ch.get("members") or []:
+            for t in (mems.get(mid) or {}).get("elements") or []:
+                e = els[t]
+                tl.append((t, float(e["pos_mm"][0]), float(e["pos_mm"][1])))
+        tl.sort(key=lambda x: x[1])
+        H = float(ch.get("L_mm") or 0.0)
+        cb = ch.get("restraints") if ch.get("restraints") is not None else (fb.get("column") or {})
+        g = sorted(set([0.0, H] + [float(x) for x in cb.get("girts_mm") or [] if 0.0 <= float(x) <= H]))
+        f = sorted(set([0.0, H] + [float(x) for x in cb.get("fly_braces_mm") or [] if 0.0 <= float(x) <= H]))
+        for t, a0, a1 in tl:
+            if not short.get(t):
+                continue
+            ig, iff = _interval(g, a0, a1), _interval(f, a0, a1)
+            seg = ig if (ig and (not iff or (ig[1] - ig[0]) >= (iff[1] - iff[0]))) else iff
+            per = {}
+            for combo in recs_of(t):
+                d = entry(tl, combo, seg)
+                if d:
+                    per[combo] = {"sagging": d, "hogging": d}
+            if per:
+                out[t] = per
+    for key, ln in (peb.get("rafter_lines") or {}).items():
+        tl = []
+        for t, e in els.items():
+            m = mems.get(e["member"]) or {}
+            if m.get("kind") != "rafter" or (m.get("plane"), m.get("line")) != tuple(key):
+                continue
+            a0, a1 = sorted(float(x) for x in e["pos_mm"])
+            tl.append((t, a0, a1))
+        tl.sort(key=lambda x: x[1])
+        pur, fly = _restraint_sets_rafter(cfg, ln)
+        for t, a0, a1 in tl:
+            if not short.get(t):
+                continue
+            sg, hg = _interval(pur, a0, a1), _interval(fly, a0, a1)
+            per = {}
+            for combo in recs_of(t):
+                ds, dh = entry(tl, combo, sg), entry(tl, combo, hg)
+                if ds or dh:
+                    per[combo] = {k: v for k, v in (("sagging", ds), ("hogging", dh)) if v}
+            if per:
+                out[t] = per
+    return out
+
+
 # ------------------------------------------------------------------------------------------- sway (Table 6)
 def sway_key(cfg, key):
     """The IS 800 Table 6 row for the column sway under the switch: 'H150_*' turns the brittle (masonry) column row

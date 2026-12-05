@@ -977,7 +977,9 @@ def column_checks(system, model_data, cfg):
         comp = _compression(m, p, fy, KLz_, KLy_, cfg)
         if m.get("buckling_section") and comp.get("found"):
             if design_edition(cfg) == "2026":
-                comp = {"found": False, "note": "Tapered column buckling requires a separate fourth-revision analysis."}
+                import india_is800_2026 as _R
+                comp = _R.tapered_buckling(comp, p, m["buckling_section"], fy, KLz_, KLy_, process=m.get("process"),
+                                           welded=bool(m.get("welded", True)))
             else:
                 comp = I8.peb_buckling_section(comp, p, m["buckling_section"], fy, KLz_, KLy_, process=m.get("process"))
         a18 = is18168_status(sysn, cfg)
