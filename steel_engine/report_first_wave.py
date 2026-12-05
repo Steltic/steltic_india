@@ -397,8 +397,11 @@ def premium_note(cfg, pkg):
     if not tn or not cfg.get("apply_is18168"):
         return ""
     k = tn.get("kg_per_m2") or {}
-    return ("<h3>Why this shed is heavier than a typical vendor quote</h3><p>This design is %s kg/m² (primary %s, "
-            "bracing %s, purlins and girts %s, connections %s). Vendor quotes for sheds of this kind are often lighter. "
+    bo = tn.get("secondary_by_others") or {}
+    pg = bo.get("kg_per_m2") if bo else k.get("secondary")
+    return ("<h3>Why this shed is heavier than a typical vendor quote</h3><p>This design is %s kg/m² of designed "
+            "steel (primary %s, bracing %s, connections %s); the purlins and girts, designed by others, add about %s kg/m² "
+            "(nominal, from the declared sections). Vendor quotes for sheds of this kind are often lighter. "
             "The difference comes from design rules this report applies on purpose, not from the analysis:</p><ul>"
             "<li>IS 18168:2023 ductile detailing (route B, adopted for Zones III–V): compact webs (Table 2 d/tw) instead "
             "of 5–8 mm slender webs, knee and apex joints for 1.2 M<sub>p</sub> of the section at the joint face "
@@ -407,10 +410,10 @@ def premium_note(cfg, pkg):
             "<li>IS 800 Table 6 H/240 sway for a brick dado, which forces fixed bases and their base plates and anchors; "
             "many tenders use H/150 for metal cladding;</li>"
             "<li>base shear keys for 1.2 times the column shear capacity (IS 800 12.12 reading), compression bracing "
-            "instead of rods, and purlins limited to the IS 811 range at F<sub>y</sub> 240 MPa;</li>"
+            "instead of rods;</li>"
             "<li>the IS 875-2 roof imposed load of 0.75 kN/m² on the whole roof, and collateral and PV kept off the "
             "uplift cases.</li></ul><p>The Steltic PEB lever study re-sizes this shed for each of these choices "
             "in turn and shows the steel each one costs. It is not part of this report: it is run from the "
             "Variations tab of the Steltic Hub.</p>"
-            % (_f(k.get("total"), 1), _f(k.get("primary"), 1), _f(k.get("bracing"), 1), _f(k.get("secondary"), 1),
-               _f(k.get("connections"), 1)))
+            % (_f(k.get("total") if bo or k.get("secondary") is None else k["total"] - k["secondary"], 1),
+               _f(k.get("primary"), 1), _f(k.get("bracing"), 1), _f(k.get("connections"), 1), _f(pg, 1)))

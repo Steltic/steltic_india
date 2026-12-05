@@ -1,18 +1,19 @@
 """peb_autosize.py -- PEB-LEVERS (2026-10): a deterministic auto-sizer for a PEB job, used by the lever study.
 
 Given a PEB job folder (cfg.py written the way the PEB golds are: module-level section-label constants such as
-COL_T = "TI300-1000X250X14X6", the declared connections in cfg['connections'], the CFS secondary design in
-secondary/secondary_is801.py) and a set of cfg['peb_rules'] switches, find the lightest member plates, purlins / girts
-and connection plates for which the whole pipeline passes: every member and station check, every joint, the Section 12
+COL_T = "TI300-1000X250X14X6", the declared connections in cfg['connections'], the declared purlins / girts in
+cfg['peb_secondary']) and a set of cfg['peb_rules'] switches, find the lightest member plates and connection plates
+for which the whole pipeline passes: every member and station check, every joint, the Section 12
 checks, the analysis gates (sway, drift, beam deflection), lambda_cr >= 5 and the design_status authority.
 
 How it works (all steps deterministic; no random numbers, sorted iteration, PYTHONHASHSEED 0 in every child run):
 
- 1. secondary   -- purlins and girts: the job's own secondary script (the CFS engine, IS 801) is re-run with candidate
-                   sections in a child process; the lightest section of the switch's family ('IS811_Fy240': IS 811
-                   lipped zeds at Fy 240 MPa; 'thin_G350': generic thin lipped zeds at Fy 350 MPa) that passes every
-                   IS 801 check is kept, for the purlins and the girts separately.  Spacing is not changed (the frame
-                   restraints and fly braces depend on it).
+ 1. secondary   -- REMOVED (owner decision 2026-12, D-T5 rewritten): the purlins and girts keep the section and spacing
+                   the job declares and are designed by others (manufacturer load-span tables).  The sizer never runs
+                   the CFS engine (steltic_CFS_india) or the job's secondary/ scripts; the job's declared
+                   cfg['peb_secondary'] records are used as they are (positions = frame restraints, self-weight in
+                   the dead load, nominal mass outside the designed take-off).  The keyword arguments of the old step
+                   (cfs_root, resize_secondary, secondary_cache, free_flange, extra_pv) are accepted and ignored.
  2. full run    -- the job's cfg.py is executed with its section constants replaced (an AST rewrite of the top-level
                    assignments, so every quantity cfg.py derives from them follows), the connection plates patched, the
                    switches set; the HR pipeline runs without the report (pipeline.design_and_report(do_report=False))
@@ -30,18 +31,18 @@ How it works (all steps deterministic; no random numbers, sorted iteration, PYTH
                    loop repeats from the last passing design.  Stops when a passing proposal no longer changes, or at
                    the iteration cap.
 
-Mass: the take-off of the engine (peb_checks.tonnage).  The connection group of a resized job is the gold's declared
+Mass: the designed take-off of the engine (peb_checks.tonnage; the purlins / girts by others are not in it).
+The connection group of a resized job is the gold's declared
 plate take-off corrected by the change of the itemised connection plates (end plates, knee flange plates, rib
 stiffeners, knee stiffeners, base shear keys) computed here on one basis for the gold and the variant
 (connection_items), so the plates the gold itemises by hand (gussets, cleats) keep their gold mass.
 
 Limitations (stated in every study): base plates, anchors and base gussets keep the gold sizes (only shear keys are
-resized); member depths keep the gold's taper layout (taper length, splice positions); the purlin / girt spacing and
-the fly-brace layout are not changed; the brace section is resized only where the job spec names it.
+resized); member depths keep the gold's taper layout (taper length, splice positions); the purlin / girt sections and
+spacing and the fly-brace layout are not changed; the brace section is resized only where the job spec names it.
 
 CLI (the worker entry points, used by the driver):
     python peb_autosize.py frame <run_dir>        # one full pipeline run of <run_dir>/variant.json
-    python peb_autosize.py secondary <run_dir>    # the secondary design candidates of <run_dir>/secondary_job.json
 """
 from __future__ import annotations
 
@@ -62,13 +63,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE_ROOT = os.path.dirname(HERE)
 STEEL = 7.85e-6                     # kg/mm3
 PY = sys.executable
-# third wave (P11): the interpreter of the CFS engine for the purlin / girt design (the study runner's --cfs-python);
-# None = this one.  On a PC where HR Steel and CFS Steel have their own environments, the CFS engine runs in its own.
-CFS_PY = None
-
-
-def cfs_python():
-    return CFS_PY or PY
 
 # commercial plate thicknesses (assumption: IS 1730 is not in the corpus; the golds' own thicknesses are added)
 PLATES_MM = (4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 25.0, 28.0, 32.0, 36.0, 40.0, 45.0, 50.0,
@@ -79,6 +73,9 @@ BOLT_D_MM = (20, 24, 30, 36)
 KEY_B_MM = (150.0, 200.0, 250.0, 300.0, 400.0, 500.0, 600.0, 800.0)
 KEY_H_MM = (150.0, 200.0, 250.0, 300.0, 340.0, 400.0, 450.0)
 LOG = []
+# owner decision 2026-12 (D-T5 rewritten): the purlins and girts are positioned with the declared sections and designed
+# by others -- the sizer has no secondary step and never runs the CFS engine
+SECONDARY_BY_OTHERS = "by others (manufacturer load-span tables); declared sections kept"
 # design_status reasons that need the report (not built in a sizing run): never a reason to reject a design
 REPORT_ONLY_WAIVERS = (r"grounding record not available \(report not built\)",)
 
@@ -769,255 +766,6 @@ def read_conn_design_full(cfg, faces):
             else:
                 d.pop(slot)
     return d
-
-
-# =================================================================================================== secondary design
-# The secondary worker runs in its own interpreter (python -I) with the CFS engine first on the path: the CFS and HR
-# engines share module names (india_wind_tables, pipeline, consistency), so the two never share a process.
-SECONDARY_WORKER = r'''
-import ast, copy, json, os, sys, types, traceback
-
-
-def _literal(v):
-    return ast.parse(repr(v), mode="eval").body
-
-
-def override_source(src, overrides, path):
-    tree = ast.parse(src, filename=path)
-    done = set()
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            tg = node.targets[0]
-            if isinstance(tg, ast.Name) and tg.id in overrides:
-                node.value = _literal(overrides[tg.id]); done.add(tg.id)
-            elif isinstance(tg, ast.Tuple) and isinstance(node.value, ast.Tuple):
-                for k, el in enumerate(tg.elts):
-                    if isinstance(el, ast.Name) and el.id in overrides:
-                        node.value.elts[k] = _literal(overrides[el.id]); done.add(el.id)
-    miss = sorted(set(overrides) - done)
-    if miss:
-        raise KeyError("%s: no top-level assignment for %s" % (path, miss))
-    ast.fix_missing_locations(tree)
-    return tree
-
-
-def load(job, purlin, girt):
-    c = job["consts"]
-    ov = {c["purlin"]: dict(job["purlin0"], section=purlin), c["girt"]: dict(job["girt0"], section=girt),
-          c["fy"]: job["fy"]}
-    path = job["script"]
-    mod = types.ModuleType("secondary_mod")
-    mod.__file__ = path
-    exec(compile(override_source(open(path).read(), ov, path), path, "exec"), mod.__dict__)
-    base = mod.cfs_cfg
-
-    def cfs_cfg():
-        cc = base()
-        L = cc["loads"]
-        if job.get("Lr") is not None:
-            L["Lr"] = job["Lr"]
-        npd = job.get("nonpermanent_kNm2") or {}
-        extra = float(job.get("extra_pv_kNm2") or 0.0)
-        if "collateral_kNm2" in L or "pv_kNm2" in L:
-            # new-style script (2026-10 first wave): collateral / PV passed as non-permanent dead loads already
-            if job.get("collateral_in_uplift"):
-                # PEB-LEVERS collateral_in_uplift True: the old treatment -- back into D_roof (every dead-load row)
-                L["D_roof"] = round(float(L["D_roof"]) + float(L.get("collateral_kNm2") or 0.0)
-                                    + float(L.get("pv_kNm2") or 0.0) + extra, 6)
-                L["collateral_kNm2"], L["pv_kNm2"] = 0.0, 0.0
-            else:
-                L["pv_kNm2"] = float(L.get("pv_kNm2") or 0.0) + extra
-        elif (npd or extra) and not job.get("collateral_in_uplift"):
-            # PEB-LEVERS collateral_in_uplift False: collateral / PV are non-permanent dead (CFS engine
-            # nonpermanent_dead): in the gravity combinations, out of the rows where the dead load resists uplift.
-            # npd: inside the script's D_roof (taken out of it); extra: a PV load the script does not carry
-            L["D_roof"] = round(float(L["D_roof"]) - sum(npd.values()), 6)
-            L["collateral_kNm2"] = float(npd.get("collateral", 0.0))
-            L["pv_kNm2"] = float(npd.get("pv", 0.0)) + extra
-        elif extra:
-            L["D_roof"] = round(float(L["D_roof"]) + extra, 6)
-        return cc
-    mod.cfs_cfg = cfs_cfg
-    if job.get("free_flange_braced"):
-        CM = mod.CM
-        if not getattr(CM, "_peb_levers_patched", False):
-            orig = CM.bracing_basis
-
-            def bb(spec, span, role="purlin"):
-                rec = orig(spec, span, role)
-                if role == "purlin":
-                    rec.update(declared=True, spacing_mm=0.0, type="sheeting", type_text="the sheeting (MARKET "
-                               "PRACTICE assumption, not compliant: IS 801 6.3 needs the unbraced length of the free "
-                               "flange)", note="PEB-LEVERS market practice: free flange taken as braced by the sheeting")
-                return rec
-            CM.bracing_basis = bb
-            orig_rows = CM.bracing_rows
-
-            def br_rows(cfg, pu, sec, role, span, s, br, *a, **k):
-                # second wave: with the sheeting taken as the brace there is no brace interval, so the IS 801 8.2.1 /
-                # 8.2.2 brace rows (spacing, brace force over the interval) do not apply (the first-wave CFS engine
-                # divides by the interval)
-                if role == "purlin" and not float((br or {}).get("spacing_mm") or 0.0):
-                    return []
-                return orig_rows(cfg, pu, sec, role, span, s, br, *a, **k)
-            CM.bracing_rows = br_rows
-            CM._peb_levers_patched = True
-    return mod
-
-
-def main():
-    job = json.load(open(sys.argv[1]))
-    os.environ["STELTIC_CFS_ROOT"] = job["cfs_root"]
-    out = {"results": []}
-    for cand in job.get("candidates") or []:
-        try:
-            mod = load(job, cand["purlin"], cand["girt"])
-            recs = mod.CM.design_all(mod.cfs_cfg())
-            row = {"purlin": cand["purlin"], "girt": cand["girt"]}
-            for r in recs:
-                if r.get("role") in ("purlin", "girt"):
-                    bad = [c for c in r.get("checks") or [] if c.get("ok") is False]
-                    row[r["role"]] = {"section": r.get("section"), "ok": r.get("ok"), "DC": r.get("DC"),
-                                      "governing": r.get("governing_check") or (max(
-                                          [c for c in r.get("checks") or [] if isinstance(c.get("dc"), (int, float))],
-                                          key=lambda c: c["dc"], default={}) or {}).get("check"),
-                                      "fails": [c.get("check") for c in bad][:6],
-                                      "mass_kg_m": (mod.S811.props(r["section"]) or {}).get("mass_kg_m")}
-            out["results"].append(row)
-        except Exception:
-            out["results"].append({"purlin": cand["purlin"], "girt": cand["girt"],
-                                   "error": traceback.format_exc()[-2000:]})
-    fin = job.get("write_final")
-    if fin:
-        mod = load(job, fin["purlin"], fin["girt"])
-        mod.main()
-        out["final"] = json.load(open(os.path.join(os.path.dirname(job["script"]), "secondary_result.json"))).get("mass_kg")
-    json.dump(out, open(job["out"], "w"), indent=1, default=str)
-
-
-main()
-'''
-
-
-def secondary_gold(script, consts):
-    """The purlin / girt dicts of the job's secondary script as written (top-level PURLIN / GIRT; expressions such as
-    os.environ.get(name, default) evaluated with the defaults)."""
-    tree = ast.parse(open(script, encoding="utf-8").read(), filename=script)
-    want = {consts["purlin"]: "purlin", consts["girt"]: "girt"}
-    out = {}
-    env = {"os": type("_os", (), {"environ": {}})(), "float": float, "int": int, "str": str, "dict": dict}
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
-                and node.targets[0].id in want:
-            out[want[node.targets[0].id]] = eval(compile(ast.Expression(node.value), script, "eval"), env)
-    if set(out) != {"purlin", "girt"}:
-        raise KeyError("%s: PURLIN / GIRT constants not found (%s)" % (script, consts))
-    return out
-
-
-def secondary_candidates(family, cfs_root, gold_section, span_mm):
-    """Candidate zed sections of a family, lightest first: 'IS811_Fy240' -- the IS 811 lipped zeds (LZ) with a depth
-    >= span / 45 (and not deeper than 300 mm); 'thin_G350' -- the generic thin zeds of cfs_generic_sections."""
-    code = ("import sys, json; sys.path.insert(0, %r); import is811_sections as S811\n"
-            "out = []\n"
-            "fam = %r\n"
-            "if fam == 'thin_G350':\n"
-            "    import cfs_generic_sections as G\n"
-            "    labs = G.family_labels('thin_Z_G350')\n"
-            "else:\n"
-            "    labs = S811.list_labels('LZ')\n"
-            "for l in labs:\n"
-            "    try:\n"
-            "        p = S811.props(l)\n"
-            "    except Exception:\n"
-            "        continue\n"
-            "    out.append([l, p.get('h'), p.get('t'), p.get('mass_kg_m')])\n"
-            "print(json.dumps(out))\n" % (os.path.join(cfs_root, "steel_engine"), family))
-    r = subprocess.run([cfs_python(), "-I", "-c", code], capture_output=True, text=True, env=_child_env(),
-                       timeout=300)
-    if r.returncode:
-        raise RuntimeError("secondary_candidates: %s" % r.stderr[-2000:])
-    rows = json.loads(r.stdout.strip().splitlines()[-1])
-    rows = [x for x in rows if x[1] and x[3] and float(x[1]) >= span_mm / 45.0 and float(x[1]) <= 300.0]
-    rows.sort(key=lambda x: (float(x[3]), float(x[1]), x[0]))
-    return rows
-
-
-def design_secondary(run_dir, spec, rules, *, cfs_root, Lr=None, free_flange_braced=False, log_fn=log,
-                     start=None, extra_pv=0.0, floor=False):
-    """Lightest passing purlin and girt of the switch's family for this job (the job's secondary script with the
-    CFS engine); writes the final secondary/*.json into run_dir.  Returns {'purlin', 'girt', 'evaluated', ...}.
-    floor=True: the script's own purlin / girt while it passes, else the lightest heavier one that passes."""
-    sec = spec["secondary"]
-    script = os.path.join(run_dir, sec["script"])
-    fam = rules.get("purlins", "IS811_Fy240")
-    fy = 350.0 if fam == "thin_G350" else float(sec.get("fy_IS811", 240.0))
-    gold = secondary_gold(script, sec["consts"])
-    npd = {}
-    for k, nm in (sec.get("nonpermanent") or {}).items():
-        npd[k] = float(nm)
-    job = {"script": script, "cfs_root": cfs_root, "consts": sec["consts"], "purlin0": gold["purlin"],
-           "girt0": gold["girt"], "fy": fy, "Lr": Lr, "nonpermanent_kNm2": npd,
-           "collateral_in_uplift": bool(rules.get("collateral_in_uplift")),
-           "free_flange_braced": bool(free_flange_braced), "extra_pv_kNm2": float(extra_pv or 0.0),
-           "out": os.path.join(run_dir, "secondary_eval.json")}
-    worker = os.path.join(run_dir, "_secondary_worker.py")
-    open(worker, "w").write(SECONDARY_WORKER)
-    cands = secondary_candidates(fam, cfs_root, gold["purlin"]["section"], float(sec["span_mm"]))
-
-    def evaluate(pairs):
-        job["candidates"] = [{"purlin": p, "girt": g} for p, g in pairs]
-        job.pop("write_final", None)
-        jp = os.path.join(run_dir, "secondary_job.json")
-        json.dump(job, open(jp, "w"), indent=1)
-        rc, el = run_child([cfs_python(), "-I", worker, jp], cwd=os.path.dirname(script), timeout=1800,
-                           env={"STELTIC_CFS_ROOT": cfs_root}, log_path=os.path.join(run_dir, "secondary_worker.log"))
-        if rc:
-            raise RuntimeError("secondary worker failed (rc %d): see %s" % (rc, os.path.join(run_dir, "secondary_worker.log")))
-        return json.load(open(job["out"]))["results"]
-
-    gp, gg = gold["purlin"]["section"], gold["girt"]["section"]
-    chosen, evaluated = {}, 0
-    first_err = []
-    for role, other in (("purlin", gg), ("girt", gp)):
-        # lightest first, in batches of 8 (one child process per batch)
-        found = None
-        cr = cands
-        if floor:
-            g0 = gp if role == "purlin" else gg
-            m0 = next((float(c[3]) for c in cands if c[0] == g0), None)
-            if m0 is not None:
-                cr = [c for c in cands if c[0] == g0] + [c for c in cands if c[0] != g0 and float(c[3]) > m0]
-        for i in range(0, len(cr), 8):
-            batch = cr[i:i + 8]
-            pairs = [(c[0], other) if role == "purlin" else (other, c[0]) for c in batch]
-            res = evaluate(pairs)
-            evaluated += len(res)
-            for c, r in zip(batch, res):
-                rr = r.get(role) if isinstance(r.get(role), dict) else {}      # an 'error' row carries the label only
-                if r.get("error") and not first_err:
-                    first_err.append("%s: %s" % (c[0], str(r["error"]).strip().splitlines()[-1]))
-                if rr.get("ok") is True:
-                    found = {"section": c[0], "mass_kg_m": c[3], "DC": rr.get("DC"), "governing": rr.get("governing")}
-                    break
-            if found:
-                break
-        if not found:
-            raise RuntimeError("design_secondary: no %s of family %s passes for %s%s" % (
-                role, fam, spec["job"], "" if not first_err else " (first CFS error: %s)" % first_err[0]))
-        chosen[role] = found
-        log_fn("    secondary %s: %s (%.2f kg/m, DC %.3f, %s)" % (role, found["section"], found["mass_kg_m"],
-                                                                  found["DC"] or -1, found["governing"]))
-    job["candidates"] = []
-    job["write_final"] = {"purlin": chosen["purlin"]["section"], "girt": chosen["girt"]["section"]}
-    jp = os.path.join(run_dir, "secondary_job.json")
-    json.dump(job, open(jp, "w"), indent=1)
-    rc, el = run_child([cfs_python(), "-I", worker, jp], cwd=os.path.dirname(script), timeout=1800,
-                       env={"STELTIC_CFS_ROOT": cfs_root}, log_path=os.path.join(run_dir, "secondary_worker.log"))
-    if rc:
-        raise RuntimeError("secondary final write failed: see secondary_worker.log")
-    return {"purlin": chosen["purlin"], "girt": chosen["girt"], "evaluated": evaluated, "family": fam, "Fy_MPa": fy,
-            "mass_kg": json.load(open(job["out"])).get("final"), "gold": {"purlin": gp, "girt": gg}}
 
 
 # =================================================================================================== local model
@@ -2952,6 +2700,10 @@ def evaluate_run(run_dir, waivers=()):
     ton = (pkg.get("peb") or {}).get("tonnage") or {}
     out["tonnage_kg"] = ton.get("kg")
     out["plan_area_m2"] = ton.get("plan_area_m2")
+    # 2026-12: the purlins / girts by others -- nominal mass, outside tonnage_kg (the designed steel)
+    out["secondary_by_others_kg"] = (ton.get("secondary_by_others") or {}).get("kg")
+    out["secondary_by_others"] = [{k: r.get(k) for k in ("id", "kind", "section", "spacing_mm", "mass_kg")}
+                                  for r in pkg.get("secondary_by_others") or [] if isinstance(r, dict)]
     # governing check: the largest D/C over members, connections, Section 12 rows and the analysis ratios
     cands = []
     for m in pkg.get("members") or []:
@@ -3170,13 +2922,16 @@ def save_best(run_dir, dst):
             shutil.copy2(p, os.path.join(dst, f))
 
 
-def autosize(job_dir, spec, rules, work_dir, *, name, cfs_root, extra_overrides=None, cfg_patch=None, rods=None,
+def autosize(job_dir, spec, rules, work_dir, *, name, cfs_root=None, extra_overrides=None, cfg_patch=None, rods=None,
              Lr=None, free_flange=False, waivers=(), start=None, start_conn=None, calib=None, max_full_runs=8,
-             resize_secondary=True, extra_pv=0.0, secondary_cache=None, floor=False, init_margins=None, log_fn=log):
+             resize_secondary=False, extra_pv=0.0, secondary_cache=None, floor=False, init_margins=None, log_fn=log):
     """Auto-size one variant of a PEB job.  Returns a record with the passing design of least mass ('best'), the
     history of full runs and the calibration of the connection take-off ('calib', reused by later variants).
     floor=True: strengthen only -- start from the gold, no plate dimension below the gold's, a gold joint kept while
-    it passes, the gold purlin / girt kept while they pass (a strengthening option of the published design)."""
+    it passes (a strengthening option of the published design).
+    The purlins and girts keep the job's declared sections (owner decision 2026-12: design by others); cfs_root,
+    resize_secondary, secondary_cache, free_flange and extra_pv belonged to the removed secondary step and are
+    ignored (the CFS engine is never run); the frame's roof imposed load and PV still come from extra_overrides."""
     t0 = time.time()
     waivers = tuple(waivers or ()) + REPORT_ONLY_WAIVERS
     vdir = os.path.join(work_dir, name)
@@ -3192,23 +2947,9 @@ def autosize(job_dir, spec, rules, work_dir, *, name, cfs_root, extra_overrides=
     out = {"variant": name, "rules": rules, "extra_overrides": extra_overrides, "cfg_patch": cfg_patch, "history": [],
            "x_gold": x_gold}
     log_fn("== %s / %s" % (spec["job"], name))
+    out["secondary"] = {"design": SECONDARY_BY_OTHERS, "records": []}
     if resize_secondary:
-        skey = json.dumps([rules.get("purlins", "IS811_Fy240"), bool(rules.get("collateral_in_uplift")), Lr,
-                           bool(free_flange), float(extra_pv or 0.0), bool(floor)])
-        hit = (secondary_cache or {}).get(skey)
-        if hit:
-            for f, txt in hit["files"].items():
-                open(os.path.join(run_dir, "secondary", f), "w").write(txt)
-            out["secondary"] = hit["record"]
-            log_fn("    secondary: reused (%s / %s)" % (hit["record"]["purlin"]["section"], hit["record"]["girt"]["section"]))
-        else:
-            out["secondary"] = design_secondary(run_dir, spec, rules, cfs_root=cfs_root, Lr=Lr,
-                                                free_flange_braced=free_flange, extra_pv=extra_pv, log_fn=log_fn,
-                                                floor=floor)
-            if secondary_cache is not None:
-                secondary_cache[skey] = {"record": out["secondary"], "files": {
-                    f: open(os.path.join(run_dir, "secondary", f)).read()
-                    for f in ("secondary_result.json", "peb_secondary.json")}}
+        log_fn("    secondary: not resized -- purlins / girts are by others (resize_secondary ignored)")
     x_last = dict(start or x_gold)
     conn_run = start_conn
     margins = {"member": 1.0, "sway": 0.98, "defl": 0.98, "lambda": 0.98}
@@ -3281,6 +3022,9 @@ def autosize(job_dir, spec, rules, work_dir, *, name, cfs_root, extra_overrides=
             feedback(margins, R, lm, log_fn=log_fn, x_run=x_run, steps=last_steps)   # (the start design was not
             #                                                                          proposed by the sizer)
         x_last = x_run
+    ref = (best or {}).get("run") or {}
+    out["secondary"]["records"] = ref.get("secondary_by_others") or []
+    out["secondary"]["kg"] = ref.get("secondary_by_others_kg")
     out.update(best=best, calib=calib, elapsed_s=round(time.time() - t0, 1), n_full_runs=len(out["history"]))
     json.dump(out, open(os.path.join(vdir, "autosize.json"), "w"), indent=1, default=str)
     return out

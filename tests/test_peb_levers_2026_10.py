@@ -405,7 +405,9 @@ def test_study_variants_and_cumulative_ladder():
     assert cum[0] == "cum:ltb_gradient" and ex1[cum[0]][0]["alias"] == "ltb_gradient"
     for a, b in zip(cum, cum[1:]):
         assert ex1[b][0]["start_from"] == a and set(ex1[a][0]["rules"]) <= set(ex1[b][0]["rules"])
-    assert ex1["compliant"][0]["alias"] == "cum:thin_purlins"
+    # 2026-12: thin_purlins is n/a (purlins / girts by others), so the last compliant step is the dado sway
+    assert ex1["thin_purlins"][0] is None and ex1["thin_purlins"][1] == "n/a" and "cum:thin_purlins" not in ex1
+    assert ex1["compliant"][0]["alias"] == "cum:sway_H150_dado"
     assert ex1["market"][0]["start_from"] == cum[-1] and ex1["market"][0]["market"] and ex1["market"][0]["rods"]
     assert ex1["market"][1].startswith("NOT") and ex1["cum:rods"][1] == "not compliant"
     assert ex1["solar_ready"][0]["solar_pv"] == 0.15

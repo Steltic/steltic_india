@@ -190,8 +190,8 @@ def _codes_table(cfg, pkg):
         rows[0] = ["IS 800:2026", "Member resistance and separately identified fourth-revision checks"]
     if RS.uses_is18168(cfg, pkg):
         rows.append(["IS 18168:2023", "Ductile design and detailing of steel structures (seismic)"])
-    if (pkg or {}).get("peb") or cfg.get("peb_secondary"):
-        rows.append(["IS 801:1975 (reaffirmed 2021) / IS 811:1987", "Cold-formed purlins and girts (working stress)"])
+    # 2026-12 (owner decision, D-T5 rewritten): the cold-formed purlins and girts are designed by others (manufacturer
+    # load-span tables), so IS 801 / IS 811 are not standards of this design
     return _t(["Standard", "Scope"], rows)
 
 

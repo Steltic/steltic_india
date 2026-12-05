@@ -2,8 +2,9 @@
 
   design/reactions.csv        unfactored base reactions per basic load case and column line (foundation interface)
   design/bom.csv              bill of materials: plates of every welded / tapered member (flanges, web), rolled and
-                              tube members, connection plates and bolts declared in cfg['connections'], the secondary
-                              members (cfg['peb_secondary']) -- with mass_kg and the totals
+                              tube members, connection plates and bolts declared in cfg['connections'], the declared
+                              struts -- with mass_kg and the totals; the purlins and girts (cfg['peb_secondary'],
+                              design by others) listed apart with their nominal mass, outside the designed total
   design/anchor_bolt_plan.svg setting-out plan of the column bases: grid, base plates, anchors, shear keys, reactions
   model.std                   STAAD.Pro input of the stepped analysis model (nodes, members, TAPERED properties,
                               releases, supports, material, the basic load cases as nodal / member loads)
@@ -289,15 +290,18 @@ def write_bom(cfg, info, length, outdir, pkg=None, tonnage=None):
             mk = sk.get("mass_kg")
             rows.append(["shear keys", "connection", key, "shear key (E250)", sk.get("size") or "see anchor_bolt_plan.svg",
                          n_, round(float(mk) * n_, 1) if mk else ""])
-    for r in cfg.get("peb_secondary") or []:
-        rows.append([r.get("id"), r.get("kind"), r.get("section"), "cold-formed (IS 811)", "lapped", "",
-                     round(float(r.get("mass_kg") or 0.0), 1)])
     for s_ in cfg.get("secondary_members") or []:
         if s_.get("mass_kg") is not None:
             rows.append([s_.get("id"), s_.get("kind"), s_.get("section"), "secondary member", "", "",
                          round(float(s_["mass_kg"]), 1)])
+    # 2026-12 (owner decision, D-T5 rewritten): purlins / girts are positioned here and designed by others -- listed
+    # with their nominal mass, outside the designed TOTAL
+    by_others = [[r.get("id"), r.get("kind"), r.get("section"), "cold-formed, design by others (manufacturer load-span "
+                  "tables)", r.get("continuity") or "", "", round(float(r.get("mass_kg") or 0.0), 1)]
+                 for r in cfg.get("peb_secondary") or []]
     path = os.path.join(outdir, "bom.csv")
     tot = sum(float(r[6]) for r in rows if isinstance(r[6], (int, float)))
+    tot_bo = sum(float(r[6]) for r in by_others)
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["item", "kind", "section", "part", "size_mm", "qty", "mass_kg"])
@@ -307,22 +311,35 @@ def write_bom(cfg, info, length, outdir, pkg=None, tonnage=None):
         w.writerow(["note", "", "", "", "TOTAL is the sum of the rows listed; the take-off below also holds the "
                     "declared connection plates not itemised here (stiffeners, continuity plates, doublers, gussets of "
                     "brace ends) through cfg['peb_connection_mass_kg']", "", ""])
+        if by_others:
+            w.writerow([])
+            w.writerow(["purlins and girts: positioned by this design, design by others (manufacturer load-span "
+                        "tables); nominal mass, not in TOTAL", "", "", "", "", "", ""])
+            for r in by_others:
+                w.writerow(r)
+            w.writerow(["secondary - by others (nominal)", "", "", "", "", "", round(tot_bo, 1)])
         if tonnage and tonnage.get("kg"):
             area = tonnage.get("plan_area_m2") or 0.0
             w.writerow([])
-            w.writerow(["steel take-off by category (calc_package peb.tonnage: analysis members + secondary + "
-                        "connection plate take-off)", "", "", "", "", "", ""])
+            w.writerow(["steel take-off by category (calc_package peb.tonnage: analysis members + declared struts + "
+                        "connection plate take-off; designed steel)", "", "", "", "", "", ""])
             w.writerow(["category", "", "", "", "kg/m2 of plan", "", "mass_kg"])
             for g, kg in tonnage["kg"].items():
                 if kg:
                     w.writerow([g, "", "", "", round(kg / area, 2) if area else "", "", round(kg, 1)])
             w.writerow(["TOTAL (take-off)", "", "", "", (tonnage.get("kg_per_m2") or {}).get("total", ""), "",
                         tonnage.get("total_kg")])
+            bo = tonnage.get("secondary_by_others") or {}
+            if bo:
+                w.writerow(["secondary - by others (nominal), not in TOTAL", "", "", "", bo.get("kg_per_m2", ""), "",
+                            bo.get("kg")])
             w.writerow(["plan area m2", "", "", "", "", "", area])
     return {"file": "design/bom.csv", "n_rows": len(rows), "total_kg": round(tot, 1),
+            "secondary_by_others_kg": round(tot_bo, 1) if by_others else None,
             "basis": "plates of the welded / tapered members (flanges, linear web), rolled / tube members, declared "
-                     "connection plates (end plates, base plates; bolts counted), secondary members (IS 801 purlins / "
-                     "girts, roof girder struts); welds, stiffeners and fly braces are listed in the report"}
+                     "connection plates (end plates, base plates; bolts counted), declared struts (roof girder "
+                     "struts); welds, stiffeners and fly braces are listed in the report; the purlins and girts "
+                     "(design by others) are listed apart with their nominal mass, not in the total"}
 
 
 # ------------------------------------------------------------------------------------------- anchor plan

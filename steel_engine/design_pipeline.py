@@ -2702,14 +2702,17 @@ def _collector_demands(cfg, pkg, run, envt, reg):
 
 def _secondary_member_demands(cfg, pkg, run, envt, reg):
     """WP2.7 secondary members (joists / purlins / girts) -- simple-span demands per combination + the
-    IS 800 checks (WP6-fix: the demand-only record blocked COMPLETE for every job that declared them)."""
+    IS 800 checks (WP6-fix: the demand-only record blocked COMPLETE for every job that declared them).
+    2026-12 (owner decision, D-T5 rewritten): the PEB purlins and girts (cfg['peb_secondary']) are positioned only;
+    their design is by others.  Their records go to pkg['secondary_by_others'] (listed in the report as by-others
+    scope), never to pkg['secondary_members'] (the designed records that the design status reads)."""
     sec = cfg.get("secondary_members") or []
     peb_sec = cfg.get("peb_secondary") or []
-    if not sec and not peb_sec:
+    if peb_sec:
+        pkg["secondary_by_others"] = [peb_secondary_record(cfg, r_) for r_ in peb_sec]
+    if not sec:
         return
     out = []
-    for r_ in peb_sec:
-        out.append(peb_secondary_record(cfg, r_))
     for s_ in sec:
         if str(s_.get("kind") or "").lower() == "strut":
             out.append(secondary_strut_checks(cfg, s_))            # declared compression member (lean-to column, WP6-fix)
@@ -2720,32 +2723,29 @@ def _secondary_member_demands(cfg, pkg, run, envt, reg):
     pkg["secondary_members"] = out
 
 
+BY_OTHERS_BASIS = "by others (manufacturer load-span tables)"
+BY_OTHERS_RESTRAINT = ("the restraint the purlins / girts (and the fly braces) give the frame flanges at their "
+                       "declared positions is an assumption of the frame design (IS 800 8.3.2 LTB lengths, owner ruling D-T1), "
+                       "to be confirmed by the purlin / girt designer")
+
+
 def peb_secondary_record(cfg, r_):
-    """PEB (2026-10, owner decision D-T5): a cold-formed secondary member (lapped Z purlin / girt) designed by the
-    CFS engine (steltic_CFS_india india_cfs_members, IS 801 / IS 811) and imported with its governing check rows.
-    cfg['peb_secondary'] = [{id, kind, section, checks: [{name, value, limit, dc, ok, clause, combo}], mass_kg,
-    file (job-relative result file), sha256, source}].  The file is re-hashed: a missing or changed file makes the
-    record found:false (the design must be re-run, never trusted stale)."""
-    import hashlib
-    rec = {"id": r_.get("id"), "kind": r_.get("kind"), "section": r_.get("section"), "source": r_.get("source"),
-           "design_basis": r_.get("design_basis") or "IS 801:1975 working stress (CFS engine)",
-           "limit_state": "IS 801:1975 (india_cfs_members)", "mass_kg": r_.get("mass_kg"),
-           "span_mm": r_.get("span_mm"), "spacing_mm": r_.get("spacing_mm"), "continuity": r_.get("continuity")}
-    rows = [dict(c) for c in (r_.get("checks") or [])]
-    f = r_.get("file")
-    if f:
-        try:
-            h = hashlib.sha256(open(f, "rb").read()).hexdigest()
-            if r_.get("sha256") and h != r_["sha256"]:
-                rows.append({"name": "result file integrity", "value": None, "limit": None, "dc": None, "ok": None,
-                             "found": False, "clause": "provenance", "reason": "%s changed since import (sha256)" % f})
-            rec["file_sha256"] = h
-        except OSError as ex:
-            rows.append({"name": "result file", "value": None, "limit": None, "dc": None, "ok": None, "found": False,
-                         "clause": "provenance", "reason": "result file not readable: %s" % ex})
-    rec["checks"] = rows
-    dcs = [c["dc"] for c in rows if isinstance(c.get("dc"), (int, float))]
-    rec["DC"] = (max(dcs) if dcs and all(c.get("ok") is not None for c in rows) else None)
+    """PEB purlin / girt (owner decision 2026-12, D-T5 rewritten): positioned at the declared spacing with the declared
+    section; its design is by others (manufacturer load-span tables).  No check, no D/C, no pass / fail: the record says
+    what is positioned, its nominal mass (in the take-off as 'secondary - by others (nominal)', outside the designed
+    kg/m2) and that its restraint of the frame is an assumption for the purlin / girt designer to confirm.
+    cfg['peb_secondary'] = [{id, kind, section, span_mm, spacing_mm, continuity, mass_kg, ...}].  A record of a job
+    made before 2026-12 may still carry the CFS engine's check rows ('checks') and result file ('file', 'sha256'):
+    they are ignored (the file is not read) and the record says so."""
+    rec = {"id": r_.get("id"), "kind": r_.get("kind"), "section": r_.get("section"),
+           "span_mm": r_.get("span_mm"), "spacing_mm": r_.get("spacing_mm"), "continuity": r_.get("continuity"),
+           "mass_kg": r_.get("mass_kg"), "mass_basis": "nominal, from the declared section and layout",
+           "design": "by others", "design_basis": BY_OTHERS_BASIS, "by_others": True,
+           "restraint_assumption": BY_OTHERS_RESTRAINT}
+    legacy = [k for k in ("checks", "file", "sha256", "limit_state", "DC") if r_.get(k)]
+    if legacy or "CFS" in str(r_.get("design_basis") or "") or "IS 801" in str(r_.get("design_basis") or ""):
+        rec["note"] = ("legacy CFS-engine design data in cfg['peb_secondary'] (%s) ignored: the purlins and girts are "
+                       "by others" % (", ".join(legacy) or "design_basis"))
     return rec
 
 

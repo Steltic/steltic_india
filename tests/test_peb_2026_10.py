@@ -100,8 +100,11 @@ def test_tonnage_groups_secondary_struts():
            "peb_secondary": [{"id": "purlin", "mass_kg": 250.0}], "peb_connection_mass_kg": 30.0, "plan_area_m2": 10.0}
     r = PC.tonnage(cfg, {"ele": []}, {}, {}, peb=None)
     assert r["kg"]["bracing"] == 100.0 and r["kg"]["crane"] == 40.0
-    assert r["kg"]["secondary"] == 250.0 and r["kg"]["connections"] == 30.0
-    assert r["kg_per_m2"]["total"] == pytest.approx(42.0)
+    assert r["kg"]["connections"] == 30.0
+    # 2026-12: the purlins / girts (cfg['peb_secondary']) are by others -- a nominal line outside the designed total
+    assert "secondary" not in r["kg"] and r["secondary_by_others"]["kg"] == 250.0
+    assert r["secondary_by_others"]["kg_per_m2"] == pytest.approx(25.0)
+    assert r["kg_per_m2"]["total"] == pytest.approx(17.0) and r["total_kg"] == pytest.approx(170.0)
 
 
 # ------------------------------------------------------------------------------ the mini portal, end to end
