@@ -149,4 +149,4 @@ def test_worst_first_drops_duplicate_cases_and_leads_with_the_heaviest():
     e3 = {"el": 3, "sec": "S", "cases": [(1e5, 1e9, 0.0, 1e5)]}
     out = A.worst_first([e1, e2, e3])
     assert [e["el"] for e in out] == [3, 1]                    # e2 only repeats a case of e1
-    assert out[1]["cases"] == [(1e5, 9e8, 0.0, 1e5), (1e5, 2e8, 0.0, 1e5)]
+    assert out[1]["cases"] == [(1e5, 9e8, 0.0, 1e5), (1.0001e5, 2.0001e8, 0.0, 1e5)]   # heaviest of the pair kept

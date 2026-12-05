@@ -2538,7 +2538,7 @@ def worst_first(entries):
     for e in entries:
         cs = []
         for c in sorted(e["cases"], key=lambda c: -(abs(c[1]) + abs(c[2]))):
-            k = (e["sec"],) + tuple(round(q / 1e3) for q in c)
+            k = (e["sec"], round(c[0] / 1e3), round(c[1] / 1e6), round(c[2] / 1e6), round(c[3] / 1e3))   # kN, kNm
             if k not in seen:
                 seen.add(k)
                 cs.append(c)
