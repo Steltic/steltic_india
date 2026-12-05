@@ -26,6 +26,7 @@ Results are in `IS800-2026-R1/RESULTS-IS800-2026-resize-Ex1-Ex5.md`.
   - **Shear key** (`widen_for_key`). The 18.12.2 base shear (case shear or 1.2 Vd) of a minor-axis SFRS base can need more key than the declared plate allows (key b ≤ the smaller plan side). The concrete grade under the key rises first (IS 456, up to M50). Then the smaller side widens in 20 mm steps, up to square.
   - **Slab plates** (`widen_for_plate`). When no plate thickness and anchor diameter pass, both plan sides grow in 20 mm steps, up to 200 mm. Plate bearing already includes the engine's concrete grade rule, below.
   - **Stiffened fixed bases.** The plate, gussets and anchors stay as declared. When bearing still fails at M50 under the 18.12.1 capacity moment of the candidate column, B widens in 20 mm steps, up to 400 mm (`stiffened_base_ok`: the sizer's margin applies to the bearing rows only).
+- **Base clear height** (`declare_base_clear_height`, rule `_base_hc_mm`). On the 2026 path the IS 18168 9.3 base shear (2.2 Ry Mpc / Hc) needs a declared Hc for a fixed base under a subdivided column. The SMRF golds Ex2 and Ex4 declare none, so every candidate failed "Declare the column base clear height Hc_mm". The driver declares the eave height less the knee rafter depth on the ductile route: Ex2 12 400 mm (13 000 − 600), Ex4 9 900 mm (10 500 − 600). It is reported as a declaration for the owner to confirm.
 - **Waivers.** The pass criterion is still `design_status` with no blocking reason. Three kinds of reason are waived and reported separately:
   - Edition notes: the open fourth-revision review row, and the 14.1.2.1 print note.
   - Declarations the sizer cannot make: capacity-design rows that were not evaluated, and connection rows that were not evaluated.
@@ -56,5 +57,5 @@ That reading sets the compact webs of the ductile route. Note 5 does not say whe
 
 ## Tests
 
-- `tests/test_resize_2026.py`: 10 tests.
+- `tests/test_resize_2026.py`: 11 tests.
 - `tests/test_base_concrete_grade_2026_12.py`: 4 tests.
