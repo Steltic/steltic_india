@@ -54,8 +54,13 @@ This was found while tracing the Ex1 / Ex3 WI300 gable corner columns (D/C 1.37â
 - The gold force file has no in-span moments on these columns. The current engine applies the girt wind loads of both walls as in-span moments (minor-axis span moment about 34.6 kNm against the semi-compact Mdy â‰ˆ 27.5 kNm).
 - So the gold predates the span-moment loading, and these columns are under-sized for the biaxial girt loads under either edition.
 
+## Found by the re-size (Dec 2026)
+
+- **NDF bases.** An NDF-only job returned the 18.13 rows alone, so the 14.4 column bases were never checked (the connection rows read "column_base not declared"). The bases are now checked as non-SFRS bases: no 18.12 capacity moment or 1.2 Vd. A base whose column carries earthquake forces still needs the 14.4.3 six anchors.
+- **Secondary struts and members** now pass a declared `support_stiffeners` to the 2026 check. Before, a slender-web secondary strut (the gable rafter acting as the roof-girder chord) could not be evaluated at all.
+
 ## Tests
 
-- `tests/test_is800_2026_section18.py`: 11 tests.
+- `tests/test_is800_2026_section18.py`: 13 tests.
 - `test_normal_member_entry_and_legacy_replay` updated for the tension fallback.
 - New cfg and member keys are documented in `contract/IS800_2026.md`.

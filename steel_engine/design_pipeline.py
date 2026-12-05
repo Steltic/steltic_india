@@ -2772,7 +2772,7 @@ def secondary_strut_checks(cfg, s_):
            "process": s_.get("process")}
     # MSME (2026-10): an angle strut (roof bracing) -- pin-ended, axial only: the single-angle end condition (7.5.1.2) and
     # the end-connection tension inputs (6.3.3 / 6.4.1) pass through to the axial check
-    for k_ in ("angle_connection", "tension_inputs", "axial_only"):
+    for k_ in ("angle_connection", "tension_inputs", "axial_only", "support_stiffeners"):   # 2026: 15.4.2.2(a)
         if s_.get(k_) is not None:
             mem[k_] = s_[k_]
     cf = [{"combo": d["combo"], "P_N": abs(float(d["P_N"])), "Mz_i_Nmm": float(d.get("M_Nmm") or 0.0), "Mz_j_Nmm": 0.0,
@@ -2856,6 +2856,8 @@ def secondary_member_checks(cfg, s_, rec):
     mem = {"id": s_.get("id"), "section": sec, "grade": s_.get("grade") or cfg.get("steel_grade"), "role": "beam",
            "L_mm": L, "Kz": 1.0, "Ky": 1.0, "LLT_sag_mm": float(s_.get("LLT_sag_mm") or L),
            "LLT_hog_mm": float(s_.get("LLT_hog_mm") or L), "process": s_.get("process")}
+    if s_.get("support_stiffeners") is not None:           # IS 800:2026 15.4.2.2(a) declaration
+        mem["support_stiffeners"] = s_["support_stiffeners"]
     cf = []
     for r in rec["demands"]:
         M = float(r["M_Nmm"])

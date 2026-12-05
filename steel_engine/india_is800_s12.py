@@ -2445,12 +2445,24 @@ def section12_checks(system, model_data, cfg=None):
         elif extra_systems and "ordinary_ebf" not in components:
             # S3 (Dec 2026): an industrial NDF is checked against its 18.3.5 / 18.13 conditions; the ductility
             # provisions of 18.4-18.12 do not apply to it
-            oks = [c.get("ok") for c in extra_systems]
+            # the 14.4 column bases still apply (Dec 2026 re-size): every base as a non-SFRS base (no 18.12 capacity
+            # moment or 1.2 Vd), a base of a lateral column still transferring earthquake forces (14.4.3 six anchors)
+            cols = {m["id"]: m for m in model_data.get("members") or [] if m.get("role") == "column"}
+            seismic = not model_data.get("no_seismic")
+            md_ndf = dict(model_data, is800_edition="2026",
+                          members=[dict(m, is800_edition="2026", sfrs=False) for m in model_data.get("members") or []],
+                          bases=[dict(b, transfers_earthquake=bool(
+                              b.get("transfers_earthquake",
+                                    seismic and bool((cols.get(b.get("column_member_id")) or {}).get("sfrs", True)))))
+                              for b in model_data.get("bases") or []])
+            checks_ndf = extra_systems + (base_checks("NDF", md_ndf, cfg) if md_ndf["bases"] else [])
+            oks = [c.get("ok") for c in checks_ndf]
             ok = False if False in oks else (None if None in oks else True)
-            return {"system": "NDF", "supported": True, "ok": ok, "dc_max": None, "n_checks": len(extra_systems),
-                    "n_fail": oks.count(False), "n_not_evaluated": oks.count(None), "checks": extra_systems,
-                    "advisories": [], "blocks_complete": ok is not True,
-                    "cite": "IS 800:2026 18.3.5 / 18.13 (industrial NDF, R = 1.5)"}
+            dcs = [c["dc"] for c in checks_ndf if isinstance(c.get("dc"), (int, float))]
+            return {"system": "NDF", "supported": True, "ok": ok, "dc_max": max(dcs) if dcs else None,
+                    "n_checks": len(checks_ndf), "n_fail": oks.count(False), "n_not_evaluated": oks.count(None),
+                    "checks": checks_ndf, "advisories": [], "blocks_complete": ok is not True,
+                    "cite": "IS 800:2026 18.3.5 / 18.13 (industrial NDF, R = 1.5); 14.4 column bases"}
         elif extra_systems:
             na = next(c for c in extra_systems if c.get("ok") is None)
             return {"system": system, "supported": False, "ok": None, "blocks_complete": True,

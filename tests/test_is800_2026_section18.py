@@ -153,3 +153,31 @@ def test_minor_axis_moment_does_not_compress_an_I_web():
     both = new.section_class(p, 350.0, P_N=6e3, Mz_Nmm=20e6, My_Nmm=15e6, welded=True)
     assert both["r1"] == pytest.approx(bend["r1"], rel=0.15) and both["r1"] < 0.6        # was 1.0 (flange-tip stress)
     assert "slender" not in (both["web_class"], bend["web_class"])
+
+
+def test_ndf_keeps_the_14_4_column_bases():
+    """Dec 2026 re-size: an NDF job is exempt from 18.4-18.12 but not from the 14.4 bases -- every base is checked as
+    a non-SFRS base (no 18.12 capacity moment) and a base transferring earthquake forces needs six anchors (14.4.3)."""
+    cfg = dict(EDITION, ndf=dict(storeys=1, regular=True, height_mm=9000, span_mm=30000, width_mm=30000,
+                                 connection_strength_ratio=1.05))
+    base = dict(id="b", column_member_id="c", fixed=False, B_mm=400.0, L_mm=450.0, t_plate_mm=25.0,
+                fy_plate_MPa=250.0, fck_MPa=30.0, P_N=200e3, V_N=10e3,
+                anchors=dict(n_total=4, n_tension=2, d_mm=24, grade="8.8", f_mm=100.0, pitch_mm=160.0))
+    r = S12.section12_checks("NDF", dict(members=[col()], bases=[base]), cfg)
+    rows = [c for c in r["checks"] if c.get("member") == "b"]
+    assert rows and r["system"] == "NDF"
+    assert all("18.12" not in str(c.get("clause")) for c in rows)
+    anchors = (rows[0].get("detail") or {}).get("checks", {}).get("minimum_anchor_count") or {}
+    assert anchors.get("required_count") == 6 and anchors.get("ok") is False
+
+
+def test_secondary_strut_takes_declared_support_stiffeners():
+    """15.4.2.2(a): a slender-web secondary strut (the PEB gable rafter acting as the roof-girder chord) can declare its
+    support stiffeners; without the declaration the 2026 check is not evaluated."""
+    import design_pipeline as DP
+    sections.register_welded_I("WI350X160X8X5", 350, 160, 8, 5)
+    s_ = {"id": "c", "kind": "strut", "section": "WI350X160X8X5", "L_mm": 7500.0, "LLT_mm": 3000.0,
+          "demands": [{"combo": "1.5DL+1.5WL", "P_N": 60e3, "M_Nmm": 8e6, "V_N": 20e3}]}
+    cfg = {"is800_edition": "2026", "steel_grade": "E350"}
+    assert DP.secondary_strut_checks(cfg, s_)["DC"] is None
+    assert isinstance(DP.secondary_strut_checks(cfg, dict(s_, support_stiffeners=True))["DC"], float)
