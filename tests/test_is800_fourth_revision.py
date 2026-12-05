@@ -94,7 +94,12 @@ def test_normal_member_entry_and_legacy_replay():
     check = result["per_combo"][0]["checks"][0]
     assert "interaction_factors" in check and check["Mdz_LTB_Nmm"] > 0
     assert "2026" in result["clause"]
-    pending = old.member_check_is800(m, [dict(combo="T", P_N=-5000)], cfg=dict(is800_edition=2026))
+    # Dec 2026: with no end-connection geometry the member takes the 13.2 gross yield (as the 2007 path) and flags
+    # 13.3 / 13.4 to the end connection; declared but incomplete geometry is still refused
+    gross = old.member_check_is800(m, [dict(combo="T", P_N=-5000)], cfg=dict(is800_edition=2026))
+    assert gross["found"] and any("13.3 rupture" in f for f in gross["flags"])
+    pending = old.member_check_is800(dict(m, tension_inputs={"member": "plate"}), [dict(combo="T", P_N=-5000)],
+                                     cfg=dict(is800_edition=2026))
     assert not pending["found"] and pending["dc"] is None
     with pytest.raises(ValueError, match="is800_edition"):
         old.member_check_is800(m, forces, cfg=dict(is800_edition="2025"))

@@ -1355,8 +1355,12 @@ def india_seismic_params(cfg):
     out["Z"], out["I"], out["R"] = float(out["Z"]), float(out["I"]), float(out["R"])
     # H06: per-direction R (cfg R_x / R_y validated against Table 9 per direction); default = R for both
     out["R_x"] = out["R_y"] = out["R"]
+    fourth_R7 = design_edition(cfg) == "2026"
     for d in ("x", "y"):
-        if sr.get("R_%s_declared" % d) is not None and sr.get("R_" + d) is not None:
+        if fourth_R7 and sr.get("R_" + d) is not None:          # owner ruling R7: per-direction 18.3 value
+            out["R_" + d] = float(sr["R_" + d])
+            out["R_%s_basis" % d] = sr.get("R_%s_basis" % d)
+        elif sr.get("R_%s_declared" % d) is not None and sr.get("R_" + d) is not None:
             out["R_" + d] = float(sr["R_" + d])
             out["R_%s_basis" % d] = sr.get("R_%s_basis" % d)
     return out
@@ -1440,6 +1444,16 @@ def VBbar_record(cfg, direction):
            "clause": "IS 1893 (Part 1):2016 6.4.2, 7.2.2 (Table 7), 7.6.1, 7.6.2, 7.7.3"}
     try:
         prm = india_seismic_params(cfg)
+        from is800_edition import design_edition as _ed
+        R_ss = ss.get("R_%s" % d.lower(), ss.get("R"))
+        if agent is not None and _ed(cfg) == "2026" and R_ss and float(R_ss) < float(prm["R_" + d.lower()]) - 1e-9:
+            # owner ruling R7: the declared V-bar_B was computed with a superseded (lower) R; it keeps its weight and
+            # period, rescaled to the 18.3 R of the direction
+            rec.update(agent_N_declared=agent, agent_R_declared=float(R_ss))
+            agent = agent * float(R_ss) / float(prm["R_" + d.lower()])
+            rec["agent_N"] = agent
+            rec["agent_source"] = "%s rescaled R %.2f -> %.2f (owner ruling R7)" % (agent_src, float(R_ss),
+                                                                                  float(prm["R_" + d.lower()]))
         Ta = ss.get("Ta_%s_s" % d.lower())
         if Ta is None:
             Ta = ss.get("Ta_s", ss.get("Ta"))

@@ -85,10 +85,12 @@ def section_class(p, fy, *, loading="bending", axial_only=False, P_N=0, Mz_Nmm=N
         if axial or (My_Nmm and not Mz_Nmm):
             row, limits = "axial compression", (27, 33, 37)
         elif P_N or My_Nmm:
-            # For a box the more compressed web governs. Using the outside coordinate for
-            # minor-axis stress bounds every fibre in a web for a symmetric I or channel.
-            # A channel's minor-axis centroid is offset, so use its full width.
-            base_stress = P_N/p["A"] + abs(My_Nmm or 0)*(b if st == "channel" else b/2)/p["Iy"]
+            # Minor-axis bending stress at the web: a box's webs sit at the outside (b/2); an I-section web lies on
+            # the minor-axis neutral plane, so its fibres are at most tw/2 from it (Dec 2026: the flange-tip value
+            # b/2 classed the webs of wind posts with any minor-axis moment as uniformly compressed); a channel's
+            # minor-axis centroid is offset, so its full width bounds the web.
+            y_web = b if st == "channel" else b/2 if st == "box" else tw/2
+            base_stress = P_N/p["A"] + abs(My_Nmm or 0)*y_web/p["Iy"]
             flex_stress = abs(Mz_Nmm or 0)*depth/(2*p["Ix"])
             hi, lo = base_stress+flex_stress, base_stress-flex_stress
             if Mz_Nmm is None or flex_stress == 0:
@@ -730,6 +732,13 @@ def tension_capacity(p, fy, fu, inputs):
     ti = inputs or {}
     block = ti.get("block") or {}
     required = ("Avg_mm2", "Avn_mm2", "Atg_mm2", "Atn_mm2")
+    if not inputs and fy and p.get("A"):
+        # No end-connection geometry declared: as the 2007 path, the member resistance is the 13.2 gross-section
+        # yield; 13.3 rupture and 13.4 block shear belong to the end connection and are flagged (Dec 2026).
+        gross = p["A"]*fy/legacy.GAMMA_M0_DEFAULT
+        return dict(found=True, Td_N=gross, Tdg_N=gross, complete=False, cite="IS 800:2026 13.2",
+                    note="13.3 rupture and 13.4 block shear not evaluated: no end-connection geometry declared "
+                         "(tension_inputs); check them with the end connection.")
     if not fu or not all(block.get(k, 0) > 0 for k in required):
         return dict(found=False, Td_N=None, cite=cite, note="Net section and block-shear path required.")
     if str(ti.get("member", "plate")) in ("plate", "rod"):
@@ -967,6 +976,8 @@ def member_check(member, combo_forces):
         if p.get("section_type") == "I" and "torsional-flexural" not in comp.get("modes", []):
             result["flags"].append("Flexural column buckling evaluated. Check applicability of 14.1.2.2 to the declared restraints.")
     tension = tension_capacity(p, fy, fu, member.get("tension_inputs"))
+    if tension.get("complete") is False and any((cf.get("P_N") or 0) < 0 for cf in combo_forces):
+        result["flags"].append(tension["note"])
     result.update(capacities=dict(compression=comp, tension=tension), axial_only=bool(member.get("axial_only")))
     per_combo = [_bending_record(p, member, cf, fy, tension, comp, lengths) for cf in combo_forces]
     result["per_combo"] = per_combo

@@ -274,6 +274,17 @@ def resolve_system_R(cfg) -> dict:
                 decl = v
                 break
         use, basis = R, "min over components (%s)" % (basis_name if fourth else "Table 9")
+        if fourth and Rt is not None:
+            # owner ruling R7 (Dec 2026): on the 2026 path R is resolved per direction from 18.3 for that direction's
+            # system (system_x / system_y, else the minimum over the components); a lower declared R (a 2007 Table 9
+            # value) is superseded and reported, a higher one is refused below.  cfg['R_declared_governs'] keeps it.
+            use = Rt
+            basis = "%s value for the %s-direction system %s (owner ruling R7)" % (basis_name, d.upper(),
+                                                                                  "/".join(dcomps) or "?")
+            if decl is not None and decl < Rt - 1e-9 and not cfg.get("R_declared_governs"):
+                basis += "; declared R_%s = %.2f superseded" % (d, decl)
+                out["R_%s_superseded" % d] = decl
+                decl = None
         if decl is not None:
             if Rt is not None and decl > Rt + 1e-9:
                 out["errors"].append("R_%s = %.2f exceeds the %s value %.2f for the %s-direction system %s"
