@@ -315,7 +315,7 @@ def ltb_moment_capacity(p, LLT_mm, fy, *, section_class, support="simple", welde
     base = supported_moment(p, fy, section_class, support=support)
     if not base["found"]:
         return base
-    cite = "IS 800:2026 15.2.2, Tables 13–14 and Annex E"
+    cite = "IS 800:2026 15.2.2, Tables 13–14 and Annex E-1.2 (Table 40 c1)"
     st = p.get("section_type")
     if st in ("CHS", "box"):
         return dict(base, chi_LT=1.0, lambda_LT=None, cite=cite)
@@ -345,6 +345,286 @@ def ltb_moment_capacity(p, LLT_mm, fy, *, section_class, support="simple", welde
     chi = min(1.0, fm/(phi+math.sqrt(max(disc, 0))))
     return dict(out, phi_LT=phi, chi_LT=chi,
                 Md_Nmm=min(base["Md_Nmm"], chi*base["beta_b"]*p["Zx"]*fy/legacy.GAMMA_M0_DEFAULT))
+
+
+# ------------------------------------------------------------------ Table 14 moment gradient (15.2.2, 15.2.2.2)
+TABLE14_CITE = "IS 800:2026 15.2.2 and Table 14 (moment gradient effect parameter fm, slenderness correction kc)"
+TABLE40_CITE = "IS 800:2026 Annex E-1.2 and Table 40 (c1)"
+# Owner ruling R1 (5 Dec 2026): McrLT uses the Annex E c1 of the actual diagram (Table 40, same values as the
+# 2007 Table 42) and fm enters chi_LT as well.  Table 40 gives c1 only for the diagrams below; any other diagram
+# takes c1 = 1.0.
+TABLE40_C1 = {"udl_simply_supported": 1.132, "udl_fixed_ends": 1.285,
+              "point_mid_simply_supported": 1.365, "point_mid_fixed_ends": 1.565}
+# The diagram is linear when the free (span-load) moment is within this share of the largest moment, and
+# both end moments are "equal" or "zero" within the same share.
+_T14_TOL = 0.02
+_T14_EQUAL = 0.05
+
+
+def _t14_linear(psi):
+    psi = max(-1.0, min(1.0, psi))
+    return 1.25 - 0.1*psi - 0.15*psi**2, 1/(1.33 - 0.33*psi)
+
+
+def _t14_two_hogging(r, point):
+    """Rows 4 (UDL) and 7 (central point load): equal hogging moments Mh at both ends, r = M0/Mh."""
+    if point:
+        return (1 + 1.25*r - 0.30*r**3 if r < 2.0 else 1.10), (1.0 if r < 1.0 else 0.77)
+    return (1 + 1.35*r - 0.33*r**3 if r < 2.0 else 1.05), (1.0 if r < 1.0 else 0.9)
+
+
+def _t14_one_hogging(r, point):
+    """Rows 5 (UDL) and 8 (central point load): hogging moment Mh at one end, r = M0/Mh."""
+    if point:
+        return (1.25 + 0.325*r**2 - 0.175*r**4 if r < 1.5 else 1.10), (0.75 if r < 0.5 else 0.82)
+    return (1.25 + 0.5*r**2 - 0.275*r**4 if r < 1.47 else 1.05), (0.75 if r < 0.5 else 0.91)
+
+
+def _t14_family(Ma, Mb, f, point):
+    """Table 14 for one load family. Diagram: end moments Ma, Mb (one sign convention along the segment) plus a
+    span load whose free mid-length moment is f.  Returns (fm, kc, row, ratio, c1, note)."""
+    mx = max(abs(Ma), abs(Mb), abs(0.5*(Ma + Mb) + f))
+    if mx < 1.0:
+        return 1.0, 1.0, "1 (no moment)", None, 1.0, None
+    if abs(f) <= _T14_TOL*mx:
+        big, small = (Ma, Mb) if abs(Ma) >= abs(Mb) else (Mb, Ma)
+        if abs(big) < 1.0:
+            return 1.0, 1.0, "1 (no moment)", None, 1.0, None
+        psi = small/big + 0.0
+        fm, kc = _t14_linear(psi)
+        row = "1 (uniform)" if psi > 1 - 1e-9 else "2 (linear, psi %.3f)" % psi
+        return fm, kc, row, psi, legacy.c1_from_end_moments(psi), None
+    # Hogging measured against the sign of the span moment (positive = hogging end, Note 1).
+    s = 1.0 if f > 0 else -1.0
+    ha, hb = -Ma*s, -Mb*s
+    tol = _T14_TOL*mx
+    if abs(Ma) <= tol and abs(Mb) <= tol:
+        if point:
+            return 1.10, 0.86, "6 (central point load, simply supported)", None, TABLE40_C1["point_mid_simply_supported"], None
+        return 1.05, 0.94, "3 (UDL, simply supported)", None, TABLE40_C1["udl_simply_supported"], None
+    if ha < -tol or hb < -tol:
+        return 1.0, 1.0, "Note 2 (M0/Mh < 0)", None, 1.0, "An end moment has the sign of the span moment."
+    mh = max(ha, hb)
+    r = abs(f)/mh
+    if min(ha, hb) > tol:
+        if abs(ha - hb) <= _T14_EQUAL*mh:
+            fm, kc = _t14_two_hogging(r, point)
+            fixed = "point_mid_fixed_ends" if point else "udl_fixed_ends"
+            target = 2.0 if point else 1.5
+            c1 = TABLE40_C1[fixed] if abs(r - target) <= 0.05*target else 1.0
+            return fm, kc, "%s (hogging at both ends, M0/Mh %.3f)" % ("7" if point else "4", r), r, c1, None
+        # Owner ruling R2: unequal hogging ends lie between the equal-ends row and the one-end row.
+        f2, k2 = _t14_two_hogging(r, point)
+        f1, k1 = _t14_one_hogging(r, point)
+        return (min(f1, f2), max(k1, k2), "bounded by rows %s (unequal hogging ends, M0/Mh %.3f)"
+                % ("7 and 8" if point else "4 and 5", r), r, 1.0, "Bounded minimum (R2).")
+    fm, kc = _t14_one_hogging(r, point)
+    return fm, kc, "%s (hogging at one end, M0/Mh %.3f)" % ("8" if point else "5", r), r, 1.0, None
+
+
+def table14_factors(Ma, Mb, f=0.0, load=None):
+    """fm, kc and the Annex E c1 of a restrained segment from its moment diagram (Table 14 and Table 40).
+
+    Ma, Mb: signed end moments of the segment in one convention; f: free mid-length moment of the span load
+    (0 for none).  load: 'distributed', 'point' or None (unknown: the lower fm and higher kc of both families,
+    owner ruling R2)."""
+    fams = [load == "point"] if load in ("distributed", "point") else [False, True]
+    if abs(f) <= _T14_TOL*max(abs(Ma), abs(Mb), abs(0.5*(Ma + Mb) + f), 1.0):
+        fams = [False]                              # linear diagrams have one row
+    res = [_t14_family(float(Ma), float(Mb), float(f), pt) for pt in fams]
+    fm, kc, row, ratio, c1, note = min(res, key=lambda x: (x[0], -x[1], x[4]))
+    if len(res) > 1:
+        kc = max(x[1] for x in res)
+        c1 = min(x[4] for x in res)
+        note = "Load type undeclared: lower of the distributed and point-load rows (R2)." + (" " + note if note else "")
+    return dict(fm=fm, kc=kc, row=row, ratio=ratio, c1=c1, note=note, cite=TABLE14_CITE)
+
+
+def _free_from_extreme(m_i, m_j, m_ext):
+    """Free mid-length moment of M(t) = Mi(1-t) + Mj t + 4f t(1-t) whose interior extreme is m_ext."""
+    c = float(m_ext) - 0.5*(float(m_i) + float(m_j))
+    dl = float(m_j) - float(m_i)
+    if abs(c) < 1e-9:
+        return 0.0
+    return 0.5*(c + math.copysign(math.sqrt(max(c*c - 0.25*dl*dl, 0.0)), c))
+
+
+def major_diagrams(cf, L_mm=None):
+    """Candidate moment diagrams (Mi, Mj, f) of the member for one combination, and whether they bound it.
+
+    A declared free moment fixes the diagram.  A beam carries only its in-span extremes, so each interior extreme
+    gives a parabola; with none the diagram is monotonic and lies between the linear one and the fullest parabola
+    with its vertex at an end.  All candidates are evaluated and the worst governs (R2)."""
+    mi, mj = float(cf.get("Mz_i_Nmm") or 0), float(cf.get("Mz_j_Nmm") or 0)
+    if cf.get("Mz_free_Nmm"):
+        return [(mi, mj, float(cf["Mz_free_Nmm"]))], False
+    sag, hog = cf.get("Mz_mid_Nmm"), cf.get("Mz_mid_hog_Nmm")
+    if sag is None and hog is None:
+        return [(mi, mj, 0.0)], False
+    tol = 1e-3*max(abs(mi), abs(mj), abs(sag or 0), abs(hog or 0), 1.0)
+    out = []
+    if sag is not None and float(sag) > max(mi, mj) + tol:
+        out.append((mi, mj, _free_from_extreme(mi, mj, sag)))
+    if hog is not None and float(hog) < min(mi, mj) - tol:
+        out.append((mi, mj, _free_from_extreme(mi, mj, hog)))
+    if out:
+        return out, len(out) > 1
+    # No interior extreme. A shear equal to the end-moment gradient means no span load: the diagram is linear.
+    v = cf.get("Vy_N")
+    if L_mm and v is not None and abs(float(v)) <= 1.02*abs(mj - mi)/float(L_mm) + 1e-3*max(abs(mi), abs(mj), 1.0)/float(L_mm):
+        return [(mi, mj, 0.0)], False
+    edge = abs(mj - mi)/4
+    return [(mi, mj, 0.0), (mi, mj, edge), (mi, mj, -edge)], True
+
+
+def _window(diagram, t0, t1):
+    mi, mj, f = diagram
+    at = lambda t: mi*(1 - t) + mj*t + 4*f*t*(1 - t)
+    return at(t0), at(t1), f*(t1 - t0)**2
+
+
+def _window_peak(ma, mb, f, sign):
+    vals = [ma, mb]
+    if f:
+        t = 0.5 + (mb - ma)/(8*f)
+        if 0 < t < 1:
+            vals.append(ma*(1 - t) + mb*t + 4*f*t*(1 - t))
+    vals.append(0.5*(ma + mb) + f)
+    return max(v*sign for v in vals)
+
+
+def ltb_segment_capacity(p, length, member, cf, fy, *, sign, section_class, welded, support, diagrams, bounded):
+    """Major-axis LTB over the restrained segments of one moment sign, with Table 14 fm and Annex E c1.
+
+    Returns the capacity record of the governing segment, with Md_eff_Nmm such that the member's peak moment of
+    this sign divided by Md_eff equals the largest segment ratio M_segment / Md_segment."""
+    L = float(member["L_mm"])
+    s = 1.0 if sign == "sagging" else -1.0
+    declared_fm, declared_c1 = member.get("fm"), member.get("c1")
+    load = member.get("span_load_type")
+    seg_diagrams = ((member.get("ltb_segment_diagrams") or {}).get(cf.get("combo")) or {}).get(sign)
+    windows, basis = [], None
+    if seg_diagrams:
+        # A longer restrained segment spanning several elements (PEB chains): its own diagram(s).
+        windows = [(tuple(d), None) for d in seg_diagrams]
+        basis = "restrained-segment diagram over the member chain"
+    elif length >= L*(1 - 1e-6) - 1e-6:
+        if length > L*(1 + 1e-3):
+            basis = "restrained length exceeds the element: diagram unresolved, fm = c1 = 1.0"
+        else:
+            windows = [(d, (0.0, 1.0)) for d in diagrams]
+            basis = "complete member"
+    else:
+        n = L/length
+        if abs(n - round(n)) <= 0.01*n:
+            starts = [k/round(n) for k in range(int(round(n)))]
+            basis = "%d equal restrained segments" % round(n)
+        else:
+            span = 1 - length/L
+            starts = [span*k/40 for k in range(41)]
+            basis = "restraint positions unknown: every window of the restrained length (bounding)"
+        ell = length/L
+        windows = [(_window(d, t0, t0 + ell), (t0, t0 + ell)) for d in diagrams for t0 in starts]
+    best, peak_member = None, 0.0
+    for d in diagrams:
+        peak_member = max(peak_member, _window_peak(*d, s))
+    cache = {}
+    for wd, span in (windows or [(None, None)]):
+        if wd is None:
+            t14 = dict(fm=1.0, kc=1.0, row="1 (taken as uniform)", ratio=None, c1=1.0, note=basis, cite=TABLE14_CITE)
+            m_seg = peak_member
+        else:
+            if len(wd) == 3:
+                ma, mb, f = wd
+            else:
+                ma, mb, f = wd[0], wd[1], 0.0
+            m_seg = _window_peak(ma, mb, f, s)
+            if m_seg <= 0:
+                continue
+            t14 = table14_factors(ma, mb, f, load)
+        fm = float(declared_fm) if declared_fm is not None else t14["fm"]
+        c1 = float(declared_c1) if declared_c1 is not None else t14["c1"]
+        key = (round(fm, 6), round(c1, 6))
+        if key not in cache:
+            cache[key] = ltb_moment_capacity(p, length, fy, section_class=section_class, welded=welded,
+                                             support=support, fm=fm, c1=c1)
+        cap = cache[key]
+        if not cap.get("found"):
+            return cap
+        ratio = m_seg/cap["Md_Nmm"]
+        if best is None or ratio > best[0] + 1e-12:
+            cm_seg = None
+            if wd is not None:
+                cm_seg = legacy.cm_factor_span_load(ma, mb, f).get("Cm_table18") if f else legacy.cm_factor(ma, mb)["Cm"]
+            best = (ratio, cap, t14, fm, c1, m_seg, span, cm_seg)
+    if best is None:
+        cap = ltb_moment_capacity(p, length, fy, section_class=section_class, welded=welded, support=support)
+        return dict(cap, fm=1.0, kc=1.0, table14_row="no moment of this sign", Md_eff_Nmm=cap.get("Md_Nmm"))
+    ratio, cap, t14, fm, c1, m_seg, span, cm_seg = best
+    md_eff = peak_member/ratio if ratio > 0 and peak_member > 0 else cap["Md_Nmm"]
+    out = dict(cap, fm=fm, kc=t14["kc"], c1=c1, table14_row=t14["row"], table14_ratio=t14["ratio"],
+               segment_basis=basis, segment_span=span, M_segment_Nmm=m_seg, Md_segment_Nmm=cap["Md_Nmm"],
+               Md_eff_Nmm=md_eff, segment_ratio=ratio, CmLT_segment=cm_seg, diagram_bounded=bounded,
+               cite="IS 800:2026 15.2.2, Tables 13–14; Annex E-1.2 and Table 40")
+    notes = [x for x in (t14.get("note"), "Declared fm." if declared_fm is not None else None,
+                         "Declared c1." if declared_c1 is not None else None,
+                         "Beam diagram bounded from its in-span extremes (R2)." if bounded else None) if x]
+    if notes:
+        out["table14_note"] = " ".join(notes)
+    return out
+
+
+TABLE19_CITE = "IS 800:2026 16.3.2.2 and Table 19 (uniform loading column)"
+
+
+def _table19_factors(cf, diagrams, member):
+    """Cmz and Cmy (Table 19) from the member diagrams; the sway note sets 0.9 (the row value if higher)."""
+    sway = bool(member.get("sway"))
+    sway_sl = bool(member.get("sway_span_load", sway))
+    cmz = None
+    for mi, mj, f in diagrams:
+        c = legacy.cm_factor_span_load(mi, mj, f, sway=sway_sl) if f else legacy.cm_factor(mi, mj, sway=sway)
+        if cmz is None or c["Cm"] > cmz["Cm"]:
+            cmz = c
+    yi, yj = float(cf.get("My_i_Nmm") or 0), float(cf.get("My_j_Nmm") or 0)
+    if cf.get("My_free_Nmm"):
+        cmy = legacy.cm_factor_span_load(yi, yj, float(cf["My_free_Nmm"]), sway=sway_sl)
+    elif cf.get("My_mid_Nmm") is None:
+        cmy = legacy.cm_factor(yi, yj, sway=sway)
+    else:
+        cmy = {"Cm": 0.9 if sway else 1.0}
+    return cmz, cmy
+
+
+def ltb_simplified(p, LLT_mm, fy, *, kc=1.0, load_position="shear centre", curve=None, welded=False):
+    """15.2.2.2 simplified method: equivalent compression flange as a strut, lambda_LTc = kc beta_c lambda_c,z,
+    chi_LTc from 14.1.2.1.  Works for doubly and monosymmetric I sections (flange keys bf/tf, or bf_top/tf_top and
+    bf_bot/tf_bot with the compression flange on top)."""
+    cite = "IS 800:2026 15.2.2.2, Table 14 kc and 14.1.2.1"
+    if p.get("section_type") != "I" or not LLT_mm or LLT_mm <= 0:
+        return dict(found=False, cite=cite, note="I section and positive restrained length required.")
+    bc, tfc = p.get("bf_top", p["bf"]), p.get("tf_top", p["tf"])
+    tft = p.get("tf_bot", p["tf"])
+    h, tw = p["d"], p["tw"]
+    acf, aw = bc*tfc, h*tw
+    share = {"compression flange": 0.5, "shear centre": 1/6, "tension flange": 0.0}
+    if load_position not in share:
+        return dict(found=False, cite=cite, note="Load position: compression flange, shear centre or tension flange.")
+    ac = acf + aw*share[load_position]
+    i_c = tfc*bc**3/12 + (aw*share[load_position])*tw**2/12
+    r_c = math.sqrt(i_c/ac)
+    fcr = math.pi**2*legacy.E_DEFAULT_MPA/(LLT_mm/r_c)**2
+    lam_cz = math.sqrt(fy/fcr)
+    tmax, tmin = max(tfc, tft), min(tfc, tft)
+    beta = math.sqrt(0.06*(h/tmax)/(lam_cz + tmax/tmin))
+    lam = kc*beta*lam_cz
+    curve = curve or ("c" if welded or p.get("welded") else "b")
+    alpha = 0.13 if curve == "a0" else legacy.IMPERFECTION_ALPHA[curve]
+    phi = (1 + alpha*(lam - 0.2) + lam**2)/2
+    chi = min(1.0, 1/(phi + math.sqrt(phi**2 + lam**2)))
+    return dict(found=True, chi_LTc=chi, lambda_LTc=lam, lambda_cz=lam_cz, beta_c=beta, kc=kc, A_c_mm2=ac,
+                f_cr_cz_MPa=fcr, buckling_curve=curve, cite=cite,
+                note="14.1.2.1 as printed (plus under the radical); see COMPRESSION_BASIS.")
 
 
 def tension_capacity(p, fy, fu, inputs):
@@ -442,6 +722,8 @@ def _bending_record(p, member, cf, fy, tension, comp, lengths):
     if shear_z.get("shear_buckling"):
         return unsupported("15.2.1.1 and 15.4.2 require a slender-web bending/shear assessment.")
     checks = []
+    diagrams, bounded = major_diagrams(cf, member.get("L_mm"))
+    cm_z, cm_y = _table19_factors(cf, diagrams, member)
     for sign, moment in (("sagging", max(high, 0)), ("hogging", max(-low, 0))):
         if not moment and (low or high or sign == "hogging"):
             continue
@@ -453,19 +735,19 @@ def _bending_record(p, member, cf, fy, tension, comp, lengths):
             return unsupported("Class 4 effective bending properties required under 10.8.2(d).")
         mdy, mdz = y_section["Md_Nmm"], z_section["Md_Nmm"]
         length = lengths[0 if sign == "sagging" else 1]
-        # Uniform moment with no favourable gradient is used over each unbraced segment.
-        # With a known linear end-moment diagram over the complete segment use its Table 14 row.
-        fm = c1 = 1.0
-        if length == member["L_mm"] and all(cf.get(k) is None for k in ("Mz_mid_Nmm", "Mz_mid_hog_Nmm")) and not cf.get("Mz_free_Nmm"):
-            first, last = float(cf.get("Mz_i_Nmm") or 0), float(cf.get("Mz_j_Nmm") or 0)
-            if max(abs(first), abs(last)) > 0:
-                psi = last/first if abs(first) >= abs(last) else first/last
-                fm = 1.25-0.1*psi-0.15*psi**2
-                c1 = legacy.c1_from_end_moments(psi)
-        ltb = ltb_moment_capacity(p, length, fy, section_class=cls, welded=welded, support=support, fm=fm, c1=c1)
+        # Table 14 fm and Annex E c1 from the moment diagram over each restrained segment of this sign.
+        if section_type == "I" and length:
+            ltb = ltb_segment_capacity(p, length, member, cf, fy, sign=sign, section_class=cls, welded=welded,
+                                       support=support, diagrams=diagrams, bounded=bounded)
+        else:
+            ltb = ltb_moment_capacity(p, length, fy, section_class=cls, welded=welded, support=support)
         if not ltb["found"] and moment:
             return unsupported(ltb.get("note", ltb["cite"]))
+        fm = ltb.get("fm", 1.0)
         ml = ltb.get("Md_Nmm") or mdz
+        if ltb.get("segment_ratio") and moment:
+            # The governing restrained segment sets the LTB resistance against the member's peak moment.
+            ml = min(moment/ltb["segment_ratio"], mdz)
         # 16.2 limits bending under high shear. Only the directly supported I major-axis case
         # has the flange-only plastic modulus needed to apply the reduction.
         if vratio > 0.6:
@@ -480,22 +762,28 @@ def _bending_record(p, member, cf, fy, tension, comp, lengths):
         section_ratio = abs(force)/nd + moment/mdz + minor/mdy
         result = dict(section_dc=section_ratio, section_class=cls, table2=sc, moment_sign=sign, LLT_mm=length, Mdy_Nmm=mdy,
                       Mdz_LTB_Nmm=ml, chi_LT=ltb.get("chi_LT"), lambda_LT=ltb.get("lambda_LT"), fm=fm,
-                      alpha_LT=ltb.get("alpha_LT"), cite="IS 800:2026 15.2.2, 16.2–16.3 and Tables 13–14, 18–19")
+                      kc=ltb.get("kc"), c1=ltb.get("c1"), table14_row=ltb.get("table14_row"),
+                      table14_ratio=ltb.get("table14_ratio"), segment_basis=ltb.get("segment_basis"),
+                      Mcr_Nmm=ltb.get("Mcr_Nmm"),
+                      alpha_LT=ltb.get("alpha_LT"), cite="IS 800:2026 15.2.2, 16.2–16.3, Tables 13–14, 18–19 and 40")
+        if ltb.get("table14_note"):
+            result["table14_note"] = ltb["table14_note"]
         if cls == "slender":
             result.update(A_eff_mm2=area, Zez_eff_mm3=z_section["Ze_eff_mm3"], Zey_eff_mm3=y_section["Ze_eff_mm3"])
         dc = max(section_ratio, moment/ml, vratio)
         if force > 0:
             ly, lz = comp["axes"]["y"]["lambda"], comp["axes"]["z"]["lambda"]
             ny, nz = force/comp["Pdy_N"], force/comp["Pdz_N"]
-            # Table 19 uses the diagram within the relevant braced points. A constant
-            # maximum moment (Cm=1) bounds it; its sway note sets Cmy and Cmz to 0.9.
-            cm = 0.9 if member.get("sway") else 1.0
-            factors = interaction_factors(lz, ly, nz, ny, cm, cm, 1.0, plastic=cls in ("plastic", "compact"),
+            # Table 19: Cmz / Cmy from the member diagrams, CmLT from the governing restrained segment.
+            cmlt = ltb.get("CmLT_segment") or 1.0
+            factors = interaction_factors(lz, ly, nz, ny, cm_z["Cm"], cm_y["Cm"], cmlt,
+                                          plastic=cls in ("plastic", "compact"),
                                           hollow=section_type in ("CHS", "box"),
                                           susceptible=section_type == "I" and (ltb.get("lambda_LT") or 0) >= 0.4)
             eq_y = ny + factors["Kyy"]*minor/mdy + factors["Kyz"]*moment/ml
             eq_z = nz + factors["Kzy"]*minor/mdy + factors["Kzz"]*moment/ml
-            result.update(interaction_factors=factors, equation_y=eq_y, equation_z=eq_z)
+            result.update(interaction_factors=factors, equation_y=eq_y, equation_z=eq_z, Cmz=cm_z["Cm"],
+                          Cmy=cm_y["Cm"], CmLT=cmlt, table19_cite=TABLE19_CITE)
             dc = max(dc, eq_y, eq_z, force/comp["Pd_N"])
         result.update(dc=dc, found=True)
         checks.append(result)

@@ -1516,7 +1516,8 @@ def smf_joint_checks(joint, model_data, cfg, *, system="SMF"):
                 Mdem = (0.5 if rigidity == "semi_rigid" else 1.2) * Mp
                 transfer = _finite_input(conn.get("max_deliverable_moment_Nmm"))
                 if transfer is not None and transfer > 0:
-                    Mdem = min(Mdem, transfer if rigidity == "semi_rigid" else 1.2 * transfer)
+                    factor = float(conn.get("deliverable_factor", 1.2))
+                    Mdem = min(Mdem, transfer if rigidity == "semi_rigid" else factor * transfer)
         elif sysn == "OMF" and conn.get("max_deliverable_moment_Nmm"):
             Mdem = min(Mdem, float(conn["max_deliverable_moment_Nmm"]))
         if sysn == "SMF" and b.get("rbs"):

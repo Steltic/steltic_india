@@ -429,7 +429,13 @@ def expand_combinations(plan, cfg, *, eccentricity=None, method=None) -> list:
                     # Omega 2.5 (SCBF / EBF) with gamma_LL 0.25: 5.5(1) differs from 12.2.3(a) (0.5 LL) -> own row;
                     # 5.5(2) = 12.2.3(b) (no LL) keeps both cites (H46)
                     rows += [(1.2, gll, is18168["Omega"], "IS 18168 5.5(1)")]
-            if crane:
+            if crane and kind == "EQ" and edition == "2026":
+                # IS 800:2026 Table 4 row v (DL+IL+CL+EL: 1.2 / 1.2 leading / - accompanying / 1.2). Owner ruling
+                # R4 (5 Dec 2026): envelope of the crane leading (other imposed loads omitted) and the floor/roof
+                # imposed load leading (the DL+LL+EL row above, crane omitted). The 2007 split 1.05CL+0.6EL /
+                # 0.53CL+1.2EL now belongs to the wind rows ii/iii only.
+                rows += [(1.2, 0.0, 1.2, "T4 row v DL+CL+EL (CL leading)")]
+            elif crane:
                 rows += [(1.2, 1.2, 0.6, "T4 DL+LL+CL+0.6%s" % ("EL" if kind == "EQ" else "WL")),
                          (1.2, 1.2, 1.2, "T4 DL+LL+0.53CL+1.2%s" % ("EL" if kind == "EQ" else "WL"))]
             for (fD, fL, fl, fam) in rows:
@@ -442,6 +448,8 @@ def expand_combinations(plan, cfg, *, eccentricity=None, method=None) -> list:
                     fC = 1.05
                 elif fam.startswith("T4 DL+LL+0.53CL"):
                     fC = 0.53
+                elif fam.startswith("T4 row v DL+CL+EL"):
+                    fC = 1.2
                 if kind == "EQ" and fl == 0.6 and not crane:
                     continue
                 fLr = fL          # Table 4 'LL' = every imposed load (floor + roof); 7.3.2 is about mass only
@@ -587,7 +595,9 @@ def expand_combinations(plan, cfg, *, eccentricity=None, method=None) -> list:
                 c["cite"] = cite.replace("IS 800:2007 12.2.3", "IS 800:2026 18.2.3")
             elif "4.3.6" in cite:
                 c["cite"] = cite.replace("IS 800:2007 4.3.6", "IS 800:2026 11.3.6")
-            elif not (c.get("crane") and c.get("lateral_kind") == "EQ"):
+            elif c.get("family", "").startswith("T4 row v"):
+                c["cite"] = cite.replace(IS800_T4, "IS 800:2026 Table 4 row v (owner ruling R4: crane leading)")
+            else:
                 c["cite"] = cite.replace(IS800_T4, "IS 800:2026 Table 4")
     _META.clear()
     _META.update({"rsa": rsa, "vertical": {"required": vreq, "why": vwhy, **av}, "section12": s12, "is18168": is18168,
