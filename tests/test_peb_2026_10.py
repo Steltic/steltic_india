@@ -457,3 +457,49 @@ def test_end_plate_web_tension_and_no_negative_prying():
     # no 'negative prying': the capacity does not fall as the plate gets thicker
     caps = [C.end_plate_moment_capacity(**dict(base, t_plate_mm=t))["capacity_Nmm"] for t in (40.0, 50.0, 56.0, 63.0)]
     assert all(b >= a - 1.0 for a, b in zip(caps, caps[1:]))
+
+
+@pytest.fixture(scope="module")
+def peb_ndf_job(tmp_path_factory):
+    """IS 800:2026 re-size (Dec 2026): the mini portal as an 18.3.5 NDF frame (no Section 18 moment-frame rows)."""
+    import pipeline as P
+    jobs = tmp_path_factory.mktemp("peb_ndf_jobs")
+    os.environ["STELTIC_TEST_JOBS"] = str(jobs)
+    os.environ["STEEL_BUILDER_JOBS"] = str(jobs)
+    cfg = _mini_connections(mini_peb_cfg("peb_ndf"))
+    knee = PB.section_at(RAF_T, 0.0)
+    cfg["connections"]["beam_column"][knee]["shear"] = {
+        "t_plate_mm": 20.0, "h_plate_mm": 300.0, "fy_plate_MPa": 250.0, "fu_plate_MPa": 410.0,
+        "bolts": {"n_bolts": 4, "d_mm": 20, "grade": "10.9", "t_mm": 6.0, "fu_plate_MPa": 490.0, "e_mm": 40.0,
+                  "p_mm": 70.0, "d0_mm": 22.0, "nn": 1, "ns": 0}}
+    import engine3d as E
+    import _peb_fixture as F
+    cfg = dict(cfg, R_x=1.5, R_y=1.5, seis=dict(cfg["seis"], R=1.5))
+    esm = E.esm_from_model(cfg, {"X": 0.09 * 6.3 / math.sqrt(F.NX * F.SX / 1000.0), "Y": 0.085 * 6.3 ** 0.75}, soil="II")
+    ss = dict(cfg["load_plan"]["seismic_summary"])
+    ss.update({k: v for k, v in esm["seismic_summary"].items() if k not in ("Ta_formula",)})
+    ss.update(system="NDF", R=1.5, R_x=1.5, R_y=1.5)
+    sf = dict(cfg["load_plan"]["story_forces"], EQ_X=esm["story_forces"]["EQ_X"], EQ_Y=esm["story_forces"]["EQ_Y"])
+    cfg = dict(cfg, is800_edition="2026", system="NDF", system_x="NDF", system_y="NDF", apply_is18168=False,
+               load_plan=dict(cfg["load_plan"], seismic_summary=ss, story_forces=sf),
+               ndf=dict(storeys=1, regular=True, height_mm=6000.0, span_mm=SPAN, width_mm=SPAN,
+                        connection_strength_ratio=1.0))
+    stage_rag(os.path.join(str(jobs), "peb_ndf"))
+    out = P.design_and_report("peb_ndf", cfg, do_report=False)
+    assert not out.get("blocked") and os.path.exists(os.path.join(out["root"], "design", "calc_package.json")),         {k: out.get(k) for k in ("blocked", "error", "reason", "stage")}
+    pkg = json.load(open(os.path.join(out["root"], "design", "calc_package.json")))
+    return out, pkg
+
+
+def test_ndf_rafter_knee_end_is_the_knee_joint_not_a_shear_tab(peb_ndf_job):
+    """Found by the re-size: on an NDF frame the rafter's rigid end at a PEB knee fell to the gravity-beam branch and
+    was checked as the default beam-end shear tab (Ex1: D/C 2.36 on an 89 kN bolt group under the knee shear).  It is
+    the knee's end-plate joint: the moment in conn-peb-knee-*, the shear on the knee spec's declared shear bolts."""
+    _, pkg = peb_ndf_job
+    knee = [c for c in pkg["connections"] if c.get("type") == "beam-to-column (PEB knee)"]
+    assert knee, sorted({c.get("type") for c in pkg["connections"]})
+    names = [ch["name"] for c in knee for ch in c["checks"]]
+    assert "rigid end at the PEB knee: moment joint" in names
+    assert any(n.startswith("knee joint shear: ") and n.endswith("bolts_10_3") for n in names)
+    assert not any(n.startswith("beam-end shear connection") for n in names)
+    assert any(c["id"].startswith("conn-peb-knee-") for c in pkg["connections"])
