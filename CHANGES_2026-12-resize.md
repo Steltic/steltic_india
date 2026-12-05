@@ -58,7 +58,7 @@ The NDF knee fix: on a frame without Section 18 moment-frame connection rows, th
 
 ## Driver (`scripts/peb_resize_2026.py`)
 
-`--jobs-root --work [--job ...] [--routes ndf,ductile] [--max-runs 8]`. Ex5 is sized as Ex1 plus PV, strengthening only (floor). It writes `resize_2026.json` and `resize_2026.md`. Each passing row lists its re-detail items, declarations, anchors raised, base plans widened and concrete grades raised.
+`--jobs-root --work [--job ...] [--routes 2007,ndf,ductile] [--max-runs 8]`. The `2007` route re-sizes the same job under IS 800:2007 with the same engine and sizer (the gold's declared systems and R, no 2026 rule), so the comparison is not against a gold sized by an older engine. Ex5 is sized as Ex1 plus PV, strengthening only (floor). It writes `resize_2026.json` and `resize_2026.md`. Each passing row lists its re-detail items, declarations, anchors raised, base plans widened and concrete grades raised.
 
 ## Reading of Table 2 that drives the ductile route
 
@@ -73,5 +73,5 @@ This is listed as an open owner ruling (or a question for BIS). The sizer follow
 
 ## Tests
 
-- `tests/test_resize_2026.py`: 13 tests.
+- `tests/test_resize_2026.py`: 14 tests.
 - `tests/test_base_concrete_grade_2026_12.py`: 5 tests.

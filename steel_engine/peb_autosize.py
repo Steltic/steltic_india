@@ -255,7 +255,12 @@ def route_2026(spec, route, geometry=None):
                  of SMF jobs in E250 B0 (18.11.1; 18.8.2.1 braces E250 B); the Section 18 class rows are screened by
                  the sizer (CLASS26_ROWS).
     Both: the 14.4.3 anchor minimum ("_anchor_min_2026"), the welded secondary struts' support stiffeners
-    ("_strut_support_stiffeners", 15.4.2.2(a)), the edition notes and the declaration rows waived."""
+    ("_strut_support_stiffeners", 15.4.2.2(a)), the edition notes and the declaration rows waived.
+    '2007'    -- the same job re-sized under IS 800:2007 with the same engine (the comparison basis, Dec 2026): the
+                 gold's declared systems and R (IS 1893 Table 9 / IS 18168), no 2026 rule; the declaration rows waived."""
+    if route == "2007":
+        return ({}, {"is800_edition": "2007"}, {}, DECLARATION_WAIVERS,
+                "IS 800:2007, the gold's declared systems and R")
     patch = {"is800_edition": "2026"}
     ov, rules = {}, {"_anchor_min_2026": True, "_strut_support_stiffeners": True}
     waivers = EDITION_2026_WAIVERS + DECLARATION_WAIVERS
@@ -272,7 +277,7 @@ def route_2026(spec, route, geometry=None):
         note = ("declared systems, 18.3 R per direction (R7); Section 18 class rows screened" +
                 ("; members E250 B0 (18.11.1)" if smf else ""))
     else:
-        raise ValueError("route must be 'ndf' or 'ductile'")
+        raise ValueError("route must be 'ndf', 'ductile' or '2007'")
     return ov, patch, rules, waivers, note
 
 

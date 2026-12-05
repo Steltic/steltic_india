@@ -33,6 +33,12 @@ def test_ductile_route_patch_moves_smf_members_to_e250():
         A.route_2026(SPEC_OMRF, "market")
 
 
+def test_2007_route_is_the_gold_basis_on_the_same_engine():
+    ov, patch, rules, waivers, note = A.route_2026(SPEC_SMRF, "2007")
+    assert ov == {} and rules == {} and patch == {"is800_edition": "2007"}
+    assert waivers == A.DECLARATION_WAIVERS and "2007" in note
+
+
 def test_waivers_cover_edition_notes_and_declarations_only():
     w = A.EDITION_2026_WAIVERS + A.DECLARATION_WAIVERS
     hit = lambda r: any(re.search(p, r) for p in w)  # noqa: E731

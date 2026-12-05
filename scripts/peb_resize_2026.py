@@ -4,6 +4,8 @@ size both and compare; the owner picks the route per job).
 
   ndf      IS 800:2026 18.3.5: the single-storey industrial frames of both directions as non-ductile frames, R 1.5
            (18.3.4); 18.4-18.12 (section class, material, detailing) do not apply; 18.13 conditions checked
+  2007     the comparison basis: the same job re-sized under IS 800:2007 with the same engine and sizer (the gold's
+           declared systems and R; no 2026 rule)
   ductile  the job's declared OMF / SMF / OCBF / SCBF systems with the 18.3 R of each direction (ruling R7); the
            Section 18 class rows screened by the sizer (18.10.3 OMF plastic or compact; 18.11.3.1 SMF and 18.8.4.1 SCBF
            columns plastic); SMF jobs in E250 B0 (18.11.1); SCBF braces re-selected as plastic sections (18.8.2.5)
@@ -16,7 +18,7 @@ the as-built size.
 
 usage:
   python scripts/peb_resize_2026.py --jobs-root <gold jobs_hr> --work <dir> [--job IN_Ex1_... ...]
-      [--routes ndf,ductile] [--max-runs 8]
+      [--routes 2007,ndf,ductile] [--max-runs 8]
 Writes <work>/<job>/<route>/autosize.json (the sizer's record) and <work>/resize_2026.json / .md (the comparison).
 """
 import argparse
@@ -208,19 +210,19 @@ def concrete_raised(calc_package):
 
 
 def markdown(summary):
-    L = ["| Job | 2007 gold kg/m² | NDF kg/m² | OMF/SMF kg/m² | NDF governing | OMF/SMF governing |",
-         "|---|---|---|---|---|---|"]
+    routes = ("2007", "ndf", "ductile")
+    L = ["| Job | 2007 gold kg/m² | 2007 re-sized kg/m² | NDF kg/m² | OMF/SMF kg/m² | 2007 governing | NDF governing | "
+         "OMF/SMF governing |", "|---|---|---|---|---|---|---|---|"]
     for job, s in sorted(summary["jobs"].items()):
         g = (s.get("gold") or {}).get("kg_m2", {}).get("total")
         cells = []
         govs = []
-        for route in ("ndf", "ductile"):
+        for route in routes:
             r = s.get(route) or {}
             cells.append("%.2f" % r["kg_m2"]["total"] if r.get("passed") else ("no pass" if r else "-"))
             gv = r.get("governing")
             govs.append("%.3f %s %s" % (gv[0], gv[1], gv[2]) if gv else "-")
-        L.append("| %s | %s | %s | %s | %s | %s |" % (job[:6], "%.2f" % g if g else "-", cells[0], cells[1],
-                                                     govs[0], govs[1]))
+        L.append("| %s | %s | %s |" % (job[:6], "%.2f" % g if g else "-", " | ".join(cells + govs)))
     return "\n".join(L) + "\n"
 
 
