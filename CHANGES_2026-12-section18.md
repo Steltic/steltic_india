@@ -46,7 +46,9 @@ The member resistance is now the 13.2 gross-section yield, as on the 2007 path. 
 
 `india_is800_2026.section_class` took the minor-axis bending stress of an I-section web at the flange tip (b/2). An I-section web lies on the minor-axis neutral plane, so any minor-axis moment classed the web as uniformly compressed (r1 = 1.0) and usually slender.
 
-On the Ex1 and Ex3 wind posts (WI300 webs) this gave D/C 1.37–1.48 against 0.37–0.43 under 2007. The web fibres are now taken at tw/2 from the minor axis. A box's webs stay at b/2, and a channel still uses its full width.
+The web fibres are now taken at tw/2 from the minor axis. A box's webs stay at b/2, and a channel still uses its full width.
+
+This was found while tracing the Ex1 / Ex3 WI300 wind posts (D/C 1.37–1.48 under 2026 against 0.37–0.43 under 2007). It does not change those D/C values. The posts are governed by the minor-axis term (span minor moment about 34.6 kNm against the semi-compact Mdy = Sy·fy/γm0 ≈ 27.5 kNm). Why 2007 reports 0.4 is still an open review item.
 
 ## Tests
 
