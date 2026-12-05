@@ -141,3 +141,15 @@ def test_industrial_ndf_gates():
     zone5 = S12.section12_checks("NDF", {}, dict(cfg, zone="V"))
     assert zone5["ok"] is False                               # 1.05 < 1.5 in Zone V
     assert S12.section12_checks("NDF", {}, EDITION)["blocks_complete"]
+
+
+# ---------------------------------------------------------------------------------------------- Table 2 web stress
+def test_minor_axis_moment_does_not_compress_an_I_web():
+    """An I-section web lies on the minor-axis neutral plane: a minor-axis moment must not turn a web in major-axis
+    bending into a uniformly compressed one (found on the Ex1 / Ex3 wind posts, Dec 2026)."""
+    sections.register_welded_I("WI300X180X8X5", 300, 180, 8, 5)
+    p = sections.props("WI300X180X8X5", unit_system="N-mm")
+    bend = new.section_class(p, 350.0, P_N=6e3, Mz_Nmm=20e6, My_Nmm=0.0, welded=True)
+    both = new.section_class(p, 350.0, P_N=6e3, Mz_Nmm=20e6, My_Nmm=15e6, welded=True)
+    assert both["r1"] == pytest.approx(bend["r1"], rel=0.15) and both["r1"] < 0.6        # was 1.0 (flange-tip stress)
+    assert "slender" not in (both["web_class"], bend["web_class"])

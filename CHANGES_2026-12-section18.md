@@ -42,8 +42,14 @@ On the 2026 path, any member in tension without declared `tension_inputs` was re
 
 The member resistance is now the 13.2 gross-section yield, as on the 2007 path. A flag states that 13.3 rupture and 13.4 block shear are to be checked with the end connection. Declared but incomplete `tension_inputs` are still refused.
 
+## Table 2 web stress under minor-axis moment (existing bug)
+
+`india_is800_2026.section_class` took the minor-axis bending stress of an I-section web at the flange tip (b/2). An I-section web lies on the minor-axis neutral plane, so any minor-axis moment classed the web as uniformly compressed (r1 = 1.0) and usually slender.
+
+On the Ex1 and Ex3 wind posts (WI300 webs) this gave D/C 1.37–1.48 against 0.37–0.43 under 2007. The web fibres are now taken at tw/2 from the minor axis. A box's webs stay at b/2, and a channel still uses its full width.
+
 ## Tests
 
-- `tests/test_is800_2026_section18.py`: 10 tests.
+- `tests/test_is800_2026_section18.py`: 11 tests.
 - `test_normal_member_entry_and_legacy_replay` updated for the tension fallback.
 - New cfg and member keys are documented in `contract/IS800_2026.md`.
