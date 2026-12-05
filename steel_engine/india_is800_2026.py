@@ -85,10 +85,12 @@ def section_class(p, fy, *, loading="bending", axial_only=False, P_N=0, Mz_Nmm=N
         if axial or (My_Nmm and not Mz_Nmm):
             row, limits = "axial compression", (27, 33, 37)
         elif P_N or My_Nmm:
-            # For a box the more compressed web governs. Using the outside coordinate for
-            # minor-axis stress bounds every fibre in a web for a symmetric I or channel.
-            # A channel's minor-axis centroid is offset, so use its full width.
-            base_stress = P_N/p["A"] + abs(My_Nmm or 0)*(b if st == "channel" else b/2)/p["Iy"]
+            # Minor-axis bending stress at the web: a box's webs sit at the outside (b/2); an I-section web lies on
+            # the minor-axis neutral plane, so its fibres are at most tw/2 from it (Dec 2026: the flange-tip value
+            # b/2 classed the webs of wind posts with any minor-axis moment as uniformly compressed); a channel's
+            # minor-axis centroid is offset, so its full width bounds the web.
+            y_web = b if st == "channel" else b/2 if st == "box" else tw/2
+            base_stress = P_N/p["A"] + abs(My_Nmm or 0)*y_web/p["Iy"]
             flex_stress = abs(Mz_Nmm or 0)*depth/(2*p["Ix"])
             hi, lo = base_stress+flex_stress, base_stress-flex_stress
             if Mz_Nmm is None or flex_stress == 0:
