@@ -22,22 +22,39 @@ Results are in `IS800-2026-R1/RESULTS-IS800-2026-resize-Ex1-Ex5.md`.
 - **14.4.3 anchors** (`raise_anchor_minimum`). A slab base that transfers earthquake forces gets at least 6 anchors.
 - **Secondary struts.** `declare_strut_support_stiffeners` declares 15.4.2.2(a) support stiffeners on welded secondary struts, such as the gable rafter that acts as the roof-girder chord.
 - **Catalogue members** (`reselect_catalogue`). A failing brace, strut or CHS column is re-picked as the lightest section in its family that does not lose area or r_min, passing every element at D/C ≤ 0.95.
-- **Base plate widening** (`widen_for_key`). The 18.12.2 base shear (case shear or 1.2 Vd) of a minor-axis SFRS base can need a shear key wider than the declared plate allows (key b ≤ the smaller plan side). In that case the smaller side widens in 20 mm steps, up to square. The widening is written to the cfg (`peb_levers_plan_widened`) and listed in the results as a re-detail item.
+- **Base re-detail.** Bases that no longer work under the re-sized columns are re-detailed. The changes are written to the cfg (`peb_levers_plan_widened`) and listed in the results:
+  - **Shear key** (`widen_for_key`). The 18.12.2 base shear (case shear or 1.2 Vd) of a minor-axis SFRS base can need more key than the declared plate allows (key b ≤ the smaller plan side). The concrete grade under the key rises first (IS 456, up to M50). Then the smaller side widens in 20 mm steps, up to square.
+  - **Slab plates** (`widen_for_plate`). When no plate thickness and anchor diameter pass, both plan sides grow in 20 mm steps, up to 200 mm. Plate bearing already includes the engine's concrete grade rule, below.
+  - **Stiffened fixed bases.** The plate, gussets and anchors stay as declared. When bearing still fails at M50 under the 18.12.1 capacity moment of the candidate column, B widens in 20 mm steps, up to 400 mm (`stiffened_base_ok`: the sizer's margin applies to the bearing rows only).
 - **Waivers.** The pass criterion is still `design_status` with no blocking reason. Three kinds of reason are waived and reported separately:
   - Edition notes: the open fourth-revision review row, and the 14.1.2.1 print note.
   - Declarations the sizer cannot make: capacity-design rows that were not evaluated, and connection rows that were not evaluated.
   - Re-detail items for the fabricator's connection design: catalogue member connections, beam-end shear connections, and beam-end bolt slip.
 
+## Engine: base concrete grade rule (`india_connections.base_plate_design_biaxial`)
+
+Owner instruction (Dec 2026): the concrete bearing strength may be increased, and the rule belongs in the engine.
+
+- When a plate bearing row (14.4.1, or 7.4.1 on the 2007 path) fails at the declared `fck_MPa`, the base is checked again at the next IS 456 grades, up to M50. The lowest grade at which every bearing row passes is taken.
+- The base row reports `fck_required_MPa` and `fck_declared_MPa`, with a `concrete_grade` row: a requirement on the foundation design. A declared grout is raised with the concrete.
+- `base_concrete_upgrade: false` (cfg), or `fck_upgrade: false` on a base, checks the declared grade only. `base_fck_max_MPa` or `fck_max_MPa` sets a different maximum.
+- Tests: `tests/test_base_concrete_grade_2026_12.py`. Documented in `contract/IS800_2026.md`.
+
+## Also merged from phase 4 (#49)
+
+The NDF knee fix: on a frame without Section 18 moment-frame connection rows, the rafter's rigid end at a PEB knee is the knee's end-plate joint, not the default beam-end shear tab.
+
 ## Driver (`scripts/peb_resize_2026.py`)
 
-`--jobs-root --work [--job ...] [--routes ndf,ductile] [--max-runs 8]`. Ex5 is sized as Ex1 plus PV, strengthening only (floor). It writes `resize_2026.json` and `resize_2026.md`.
+`--jobs-root --work [--job ...] [--routes ndf,ductile] [--max-runs 8]`. Ex5 is sized as Ex1 plus PV, strengthening only (floor). It writes `resize_2026.json` and `resize_2026.md`. Each passing row lists its re-detail items, declarations, anchors raised, base plans widened and concrete grades raised.
 
 ## Reading of Table 2 that drives the ductile route
 
 The 2026 Table 2 web rows (with Note 5 r1 and r2) are implemented in `india_is800_2026.section_class` with r1 taken from the **elastic** stress distribution. So any compressed web at an element end with a small earthquake moment (a pinned base, an inflection point) classes close to uniform compression. Compact then needs d/tw ≤ 33ε, about 28 at E350.
 
-That reading sets the compact webs of the ductile route. Note 5 does not say whether r1 is elastic or plastic. Eurocode 3, which the 2026 table follows, uses the plastic distribution for Classes 1 and 2, With a small axial force that gives r1 ≈ 0.5, so these webs would be judged near the mid-depth row (compact 80ε, about 68 at E350). This is listed as an open owner ruling. The sizer follows the engine as it is.
+That reading sets the compact webs of the ductile route. Note 5 does not say whether r1 is elastic or plastic. Eurocode 3, which the 2026 table follows, uses the plastic distribution for Classes 1 and 2. With a small axial force that gives r1 ≈ 0.5, so these webs would be judged near the mid-depth row (compact 80ε, about 68 at E350). This is listed as an open owner ruling. The sizer follows the engine as it is.
 
 ## Tests
 
-`tests/test_resize_2026.py`: 10 tests.
+- `tests/test_resize_2026.py`: 10 tests.
+- `tests/test_base_concrete_grade_2026_12.py`: 4 tests.

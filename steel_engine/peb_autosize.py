@@ -2967,9 +2967,11 @@ class Evaluator:
                     self.bp_cache[ck] = res_
                 res_ = self.bp_cache[ck]
                 if res_ == "fails":
-                    self.conn_cache[key] = (None, None, {"fail": slot, "reason": "stiffened base %s: no width up to "
-                                                         "+%g mm passes" % (bkey, 2 * BASE_WIDEN_MAX_MM)})
-                    return self.conn_cache[key]
+                    # no width passes under this candidate: the declared base is kept and the full run judges it (a
+                    # hard local failure would stop the descent from reaching a lighter column, whose smaller 18.12.1
+                    # capacity moment is what the base needs)
+                    info.setdefault(slot, {})["stiffened_kept"] = "no width up to +%g mm passes" % (2 * BASE_WIDEN_MAX_MM)
+                    continue
                 if res_:
                     d_ = design.setdefault(slot, {"key": cp.get(slot, {}).get("key"),
                                                   "fck": cp.get(slot, {}).get("fck", 30.0),
