@@ -64,7 +64,12 @@ The NDF knee fix: on a frame without Section 18 moment-frame connection rows, th
 
 The 2026 Table 2 web rows (with Note 5 r1 and r2) are implemented in `india_is800_2026.section_class` with r1 taken from the **elastic** stress distribution. So any compressed web at an element end with a small earthquake moment (a pinned base, an inflection point) classes close to uniform compression. Compact then needs d/tw ≤ 33ε, about 28 at E350.
 
-That reading sets the compact webs of the ductile route. Note 5 does not say whether r1 is elastic or plastic. Eurocode 3, which the 2026 table follows, uses the plastic distribution for Classes 1 and 2. With a small axial force that gives r1 ≈ 0.5, so these webs would be judged near the mid-depth row (compact 80ε, about 68 at E350). This is listed as an open owner ruling. The sizer follows the engine as it is.
+That reading sets the compact webs of the ductile route. Note 5 defines r1 as the depth under compression over the overall depth, and r2 as a ratio of stresses. It does not say on which distribution, elastic or plastic, the depth under compression is taken:
+
+- **Elastic (the engine).** Note 5 introduces both as stress ratios, which points to a stress distribution. It is the conservative reading.
+- **Plastic.** With a small axial force r1 ≈ 0.5, so the same IS 800 formula gives compact 182ε / (6.53 × 0.5 − 1) ≈ 80ε, about 68 at E350. This is an interpretation by analogy with Eurocode 3, which uses the plastic depth for Classes 1 and 2. IS 800 does not state it, and the limits stay IS 800's own.
+
+This is listed as an open owner ruling (or a question for BIS). The sizer follows the engine as it is.
 
 ## Tests
 
