@@ -2596,6 +2596,8 @@ def design_india(name, cfg, outdir):
     if edition == "2026":
         from is800_edition import analysis_review
         pkg["edition_review"] = REVIEW
+        from is800_edition import translate_clauses
+        translate_clauses(pkg)       # S13: 2007 labels of rules carried unchanged into 2026 get their 2026 numbers
         pkg["is800_2026_analysis"] = analysis_review(cfg, cases)
         if any("14.1.2.1" in flag for res in elem_results.values() for flag in res.get("flags", [])):
             pkg["compression_equation_review"] = (

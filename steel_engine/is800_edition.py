@@ -1,4 +1,6 @@
 """Resolve the edition recorded in a design configuration or calculation package."""
+import re
+
 import math
 import json
 from pathlib import Path
@@ -75,3 +77,87 @@ def analysis_review(cfg, combinations):
                      "imposed_factor_storage": 1.0, "imposed_factor_other": 0.5,
                      "status": "Check restrained expansion and temperature-dependent material strength/stiffness."},
             "temperature": {"cite": "IS 800:2026 10.5", "status": "Check site temperature range, restraint and differential exposure."}}
+
+
+# ---------------------------------------------------------------------------------------------- clause labels (S13)
+# IS 800:2007 clause numbers whose 2026 text was compared and found to carry the same rule, renumbered (Dec 2026,
+# phase 3 of the IS 800:2026 fix; corpus IS_800_2026 sections index).  A 2007 label is translated only when every
+# clause number in it maps; anything else keeps its 2007 label and stays in the fourth-revision review.
+CLAUSE_2007_TO_2026 = {
+    "10": "17", "12.7": "18.7", "12.8": "18.8",
+    "6.2": "13.2", "6.3": "13.3", "6.4": "13.4", "6.4.1": "13.4.1", "6.4.2": "13.4.2",
+    "7.3.4.1": "14.3.4.1",
+    "8.4.2": "15.4.2", "8.4.2.2": "15.4.2.2",
+    "9.3.1.2": "16.3.1.2",
+    "10.6": "17.6", "10.7": "17.7",
+    "10.5.7": "17.5.7", "10.5.7.1": "17.5.7.1", "10.5.7.1.1": "17.5.7.1", "10.5.7.1.2": "17.5.7.1",
+    "10.5.7.2": "17.5.7.2", "10.5.10": "17.5.10", "10.5.10.1": "17.5.10.1", "10.5.10.2": "17.5.10.2",
+    "12.2.3": "18.2.3", "12.4.1": "18.4.1", "12.4.2": "18.4.2", "12.4.3": "18.4.3",
+    "12.5.2": "18.5.2", "12.5.2.1": "18.5.2.1", "12.5.2.2": "18.5.2.2",
+    "12.7.2.3": "18.7.2.3", "12.7.2.5": "18.7.2.5",
+    "12.7.3": "18.7.3", "12.7.3.1": "18.7.3.1", "12.7.3.2": "18.7.3.2", "12.7.3.3": "18.7.3.3", "12.7.3.4": "18.7.3.4",
+    "12.8.2.4": "18.8.2.4",
+    "12.10.2.1": "18.10.4.1(a)", "12.10.2.2": "18.10.4.1(b)", "12.10.2.3": "18.10.4.1(c)",
+    "12.10.2.4": "18.10.4.1(d)", "12.10.2.5": "18.10.4.1(e)",
+    "12.11.2.3": "18.11.2.3", "12.11.2.4": "18.11.2.4",
+}
+# whole sub-clause families with the same numbering in both editions (tension members, fastener layout, bearing and
+# friction grip bolts)
+CLAUSE_FAMILIES_2007_TO_2026 = (("6.2", "13.2"), ("6.3", "13.3"), ("6.4", "13.4"),
+                                ("10.2", "17.2"), ("10.3", "17.3"), ("10.4", "17.4"))
+# IS 800:2026 has no 18.8.3: SCBF connections are designed to IS 18168:2023 10.4 (owner ruling S13)
+SCBF_CONNECTION_2026 = {"12.8.3": "10.4", "12.8.3.1": "10.4.1", "12.8.3.2": "10.4.1",
+                        "12.8.3.3": "10.4.3(a)", "12.8.3.4": "10.4.2 / 10.4.4"}
+
+_NUM = r"\d+(?:\.\d+)*"
+_TAG = r"(?:\s*\([^)]*\))?"                 # a parenthetical tag after a number, e.g. '(D-T10)', kept as written
+_CLAUSE_RE = re.compile(r"IS 800:2007 (%s%s(?:\s*(?:/|,|and|&|at|\+)\s*%s%s)*)" % (_NUM, _TAG, _NUM, _TAG))
+_TOKEN = re.compile(r"\([^)]*\)|%s" % _NUM)
+
+
+def _map_clause(num):
+    if num in CLAUSE_2007_TO_2026:
+        return CLAUSE_2007_TO_2026[num]
+    for old, new in CLAUSE_FAMILIES_2007_TO_2026:
+        if num == old or num.startswith(old + "."):
+            return new + num[len(old):]
+    return None
+
+
+def translate_clause(text):
+    """'IS 800:2007 12.7.3.2 / 6.4.1' -> 'IS 800:2026 18.7.3.2 / 13.4.1'.  SCBF 12.8.3.x numbers become IS 18168:2023
+    10.4.x (no 18.8.3 in 2026).  A label with any clause number that does not map is returned unchanged."""
+    if not isinstance(text, str) or "IS 800:2007" not in text:
+        return text
+
+    def sub(m):
+        body = m.group(1)
+        toks = [t for t in _TOKEN.finditer(body) if not t.group().startswith("(")]
+        nums = [t.group() for t in toks]
+        if any(n not in SCBF_CONNECTION_2026 and _map_clause(n) is None for n in nums):
+            return m.group(0)
+        out, pos, std = [], 0, None
+        for n in toks:
+            out.append(body[pos:n.start()])
+            new_std, num = (("IS 18168:2023", SCBF_CONNECTION_2026[n.group()]) if n.group() in SCBF_CONNECTION_2026
+                            else ("IS 800:2026", _map_clause(n.group())))
+            out.append(num if new_std == std else new_std + " " + num)
+            std, pos = new_std, n.end()
+        out.append(body[pos:])
+        return "".join(out)
+    return _CLAUSE_RE.sub(sub, text)
+
+
+def translate_clauses(obj, keys=("clause", "limit_state", "cited")):
+    """Translate the clause labels of a 2026 result in place (dicts and lists, recursively).  Only the label keys are
+    touched; free text (cites, notes, reasons) is left as written."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in keys and isinstance(v, str):
+                obj[k] = translate_clause(v)
+            elif isinstance(v, (dict, list)):
+                translate_clauses(v, keys)
+    elif isinstance(obj, list):
+        for v in obj:
+            translate_clauses(v, keys)
+    return obj

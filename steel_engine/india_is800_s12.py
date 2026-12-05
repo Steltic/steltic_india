@@ -2130,6 +2130,8 @@ def _section18_sources(checks, braced, moment):
         if row["id"] in references:
             section, description = references[row["id"]]
             row.update(clause="IS 800:2026 " + section, cite=description)
+    from is800_edition import translate_clauses
+    translate_clauses(checks)        # S13: verified 2007 -> 2026 renumbering; anything unmapped stays below
     outstanding = sorted({r["clause"] for r in checks if "IS 800:2007" in (r.get("clause") or "")})
     if outstanding:
         checks.append(_na("fourth_revision_detail_review", clause="IS 800:2026 17–18",
@@ -2182,10 +2184,11 @@ def section12_checks(system, model_data, cfg=None):
     advisories: List[Dict[str, Any]] = []
     comps = system_components(system) or [sysn]
     if fourth and any(c in ("OMF", "OCBF") for c in comps):
-        checks.append(_na("ordinary_is18168_scope", clause="IS 800:2026 18.1.3 / IS 18168:2023 1.3",
-                          cite="Companion earthquake detailing for ordinary frames.",
-                          reason="Review the applicable IS 18168 provisions for the ordinary frame. Its dedicated "
-                                 "system checks cover special moment, special concentric and eccentric braced frames."))
+        # owner ruling R6 (Dec 2026): ordinary frames are designed to IS 800:2026 Section 18 only; the IS 18168 system
+        # provisions are those of the special moment, special concentric and eccentric braced frames (18.1.2)
+        checks.append(_chk("ordinary_is18168_scope", True, True, clause="IS 800:2026 18.1.2–18.1.3 / IS 18168:2023 1.3",
+                           cite="Ordinary frames: IS 800:2026 Section 18 only (Steltic owner ruling R6); IS 18168 "
+                                "system provisions apply to SMF, SCBF and EBF.", ok=True, dc=None, gate=True))
     for cs_ in comps:
         zg = zone_gate(cs_, cfg)
         if zg:
