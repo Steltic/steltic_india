@@ -120,3 +120,12 @@ def test_patch_connections_writes_the_widened_plan():
     A.patch_connections(cfg, {slot: {"key": [300.0, 40.0, 300.0], "fck": 30.0, "plan": {"B_mm": 320.0}}}, {})
     assert base["B_mm"] == 320.0 and base["peb_levers_plan_widened"] == {"B_mm": 320.0}
     assert "300 x 40" in base["shear_key"]["size"]
+
+
+def test_base_clear_height_declared_on_fixed_bases_only():
+    fixed = {"fixed": True}
+    pinned = {"fixed": False}
+    kept = {"fixed": True, "Hc_mm": 8000.0}
+    cfg = {"connections": {"column_base": {"a": fixed, "b": pinned, "c": kept}}}
+    assert A.declare_base_clear_height(cfg, 9900.0) == ["a"]
+    assert fixed["Hc_mm"] == 9900.0 and "Hc_mm" not in pinned and kept["Hc_mm"] == 8000.0

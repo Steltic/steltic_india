@@ -123,6 +123,18 @@ def raise_anchor_minimum(cfg, n_min=ANCHOR_MIN_2026):
     return out
 
 
+def declare_base_clear_height(cfg, hc_mm):
+    """IS 800:2026 re-size (Dec 2026, rule "_base_hc_mm"): the physical clear height Hc of the fixed column bases that
+    declare none (IS 18168 9.3 2.2 Ry Mpc / Hc; on the 2026 path a subdivided tapered column cannot take a mesh
+    interval for it).  Returns the base keys declared."""
+    out = []
+    for k, b in ((cfg.get("connections") or {}).get("column_base") or {}).items():
+        if isinstance(b, dict) and b.get("fixed") and b.get("Hc_mm") is None:
+            b["Hc_mm"] = float(hc_mm)
+            out.append(k)
+    return out
+
+
 def declare_strut_support_stiffeners(cfg):
     """IS 800:2026 15.4.2.2(a) (re-size rule "_strut_support_stiffeners"): a declared secondary strut that is part of a
     frame line (the gable rafter acting as the roof-girder chord, IN_Ex1 / IN_Ex3) sits on the cap / end plates of its
@@ -876,6 +888,9 @@ def frame_worker(run_dir):
                 res["anchors_raised"] = raise_anchor_minimum(cfg)
             if rules.pop("_strut_support_stiffeners", None):
                 res["strut_support_stiffeners"] = declare_strut_support_stiffeners(cfg)
+            hc_ = rules.pop("_base_hc_mm", None)
+            if hc_:
+                res["base_hc_declared"] = declare_base_clear_height(cfg, hc_)
             rules["_dump_element_inputs"] = True
             cfg["peb_rules"] = rules
             faces = joint_faces(mod.__dict__, cfg, v.get("job_spec") or {})

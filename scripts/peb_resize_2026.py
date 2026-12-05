@@ -96,6 +96,11 @@ def plastic_brace(gold_brace, grade="E250 B0"):
     return best[1] if best else gold_brace
 
 
+# The physical clear height of the fixed SMRF column bases (IS 18168 9.3 shear 2.2 Ry Mpc / Hc), which the 2026 path
+# needs declared for a subdivided tapered column: eave height less the knee rafter depth (IN_Ex4: 10 500 - 600)
+BASE_HC_MM = {"IN_Ex4_PEB_warehouse_SMRF_Zone4_NCR": 9900.0}
+
+
 def run(job, route, a):
     base_job = EX1 if job == EX5 else job
     spec, spec_src, _notes = LS.job_spec(base_job, a.jobs_root)
@@ -118,6 +123,9 @@ def run(job, route, a):
         if brace != gold_brace:
             ov[spec["brace"]["const"]] = brace
             note += "; SCBF braces %s -> %s (18.8.2.5 plastic)" % (gold_brace, brace)
+    if route == "ductile" and job in BASE_HC_MM:
+        rules = dict(rules, _base_hc_mm=BASE_HC_MM[job])
+        note += "; fixed bases declare Hc = %.0f mm (IS 18168 9.3)" % BASE_HC_MM[job]
     waivers = tuple(waivers) + REDETAIL_WAIVERS
     t0 = time.time()
     # catalogue members (braces, struts, CHS gravity columns): re-selected from a full run of the gold on this route,
@@ -163,6 +171,7 @@ def run(job, route, a):
                    declarations=[w for w in waived if any(re.search(p, w) for p in A.DECLARATION_WAIVERS)],
                    edition_notes=[w for w in waived if any(re.search(p, w) for p in A.EDITION_2026_WAIVERS)],
                    anchors_raised=rj.get("anchors_raised"), strut_support_stiffeners=rj.get("strut_support_stiffeners"),
+                   base_hc_declared=rj.get("base_hc_declared"),
                    cfg_values=(rj.get("cfg_values") or {}),
                    bases_widened=bases_widened(os.path.join(work, route, "best", "variant.json")),
                    concrete_raised=concrete_raised(os.path.join(work, route, "best", "calc_package.json")))
