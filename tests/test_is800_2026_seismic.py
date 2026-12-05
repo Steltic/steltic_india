@@ -204,3 +204,17 @@ def test_parameters_used_by_esm_and_rsa_respect_the_edition_and_directions():
         engine3d.india_seismic_params(dict(cfg, R_x=4.5))
     assert seismic.is18168_status("SEBF", cfg)["component_system"] == "EBF"
     assert seismic.is18168_status("OMF", cfg)["general_provisions_required"]
+
+
+def test_rigid_omf_deliverable_moment_factored_once():
+    """S11 (Dec 2026): 18.10.4.1 applies 1.2 to the deliverable moment once; the PEB lever hands over the moment
+    itself with its own factor (1.2 default, 1.0 allowed)."""
+    beam = dict(id="B", role="beam", section=SECTION, grade="E250B0", fy_MPa=250)
+    md = {"members": [beam], "is800_edition": "2026"}
+    Mj = 0.3 * 250 * sections.props(SECTION)["Zx"]
+    for factor in (1.2, 1.0):
+        conn = dict(connection_rigidity="rigid", max_deliverable_moment_Nmm=Mj, deliverable_factor=factor,
+                    moment_capacity_Nmm=1e12)
+        joint = dict(id="J", beams=[{"member_id": "B", "L_clear_mm": 6000, "V_gravity_N": 0}], connection=conn)
+        rows = {r["id"]: r for r in seismic.smf_joint_checks(joint, md, EDITION, system="OMF")}
+        assert rows["connection_moment"]["value"] == pytest.approx(factor * Mj)

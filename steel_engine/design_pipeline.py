@@ -1818,9 +1818,18 @@ def design_india(name, cfg, outdir):
                     import peb_checks as _PC
                     _nf = _PC._node_forces(reg, envt, j.get("node"))
                     _Mj = max([abs(v[0]) for v in _nf.values()] or [0.0])
-                    cn = dict(cn, max_deliverable_moment_Nmm=float(_PL.rules(cfg)["deliverable_factor"]) * _Mj,
-                              max_deliverable_basis="PEB-LEVERS joint_demand 'deliverable': %.1f x %.0f kN-m"
-                                                    % (_PL.rules(cfg)["deliverable_factor"], _Mj / 1e6))
+                    _fdl = float(_PL.rules(cfg)["deliverable_factor"])
+                    from is800_edition import design_edition as _ed
+                    if _ed(cfg) == "2026":
+                        # 18.10.4.1 applies its own factor to the deliverable moment (india_is800_s12): hand over
+                        # the moment itself and the lever's factor, so 1.2 is applied once (S11, Dec 2026).
+                        cn = dict(cn, max_deliverable_moment_Nmm=_Mj, deliverable_factor=_fdl,
+                                  max_deliverable_basis="PEB-LEVERS joint_demand 'deliverable': %.1f x %.0f kN-m"
+                                                        % (_fdl, _Mj / 1e6))
+                    else:
+                        cn = dict(cn, max_deliverable_moment_Nmm=_fdl * _Mj,
+                                  max_deliverable_basis="PEB-LEVERS joint_demand 'deliverable': %.1f x %.0f kN-m"
+                                                        % (_fdl, _Mj / 1e6))
                 if cn:
                     j["connection"] = cn
                     joint_conn[bm["section"]] = cn

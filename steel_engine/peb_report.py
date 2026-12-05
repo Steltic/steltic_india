@@ -23,6 +23,12 @@ OWNER_RULINGS = [
 ]
 
 
+# Owner ruling R1 (5 Dec 2026): on the IS 800:2026 path the segment LTB uses Table 14 fm and the Annex E c1.
+DT1_2026 = ("LTB of a tapered member segment by segment between restraints, with the section at the critical "
+            "station; IS 800:2026 15.2.2 with Table 14 fm and Annex E (Table 40) c1 from the moment diagram over "
+            "each restrained segment; member buckling in-plane with the member's smallest section over its length")
+
+
 # MSME (2026-10): the angle-truss shed (knee-braced truss portals, rolled columns) -- the rulings that apply to it
 TRUSS_RULINGS = [
     ("D-T4", "OCBF braces KL/r <= 120 and tension share 30-70 % (IS 800 12.7.2): no tension-only rods in the seismic "
@@ -66,10 +72,14 @@ def rulings_applied(cfg):
     if is_truss_shed(cfg):
         return [list(r) for r in TRUSS_RULINGS]
     is18 = bool(cfg.get("apply_is18168"))
+    from is800_edition import design_edition
+    fourth = design_edition(cfg) == "2026"
     out = []
     for k, v in OWNER_RULINGS:
         if k == "D-T2" and not is18:
             continue
+        if k == "D-T1" and fourth:
+            v = DT1_2026
         out.append([k, v])
     if is18:
         out.append(list(DT9_OPEN))
@@ -236,13 +246,21 @@ def _section_tail(cfg, pkg, root, peb, head, truss=False):
     return _common(cfg, pkg, root, peb, out, truss=truss)
 
 
+def _station_clauses(cfg):
+    from is800_edition import design_edition
+    if design_edition(cfg) == "2026":
+        return ("IS 800:2026 Table 2 welded rows, 10.8.2(d) effective section of a slender web, 15.2.2 LTB between "
+                "restraints with Table 14 fm, 15.4.2 shear buckling, 16.3 interaction with Table 19 Cm, 14.1.2 "
+                "compression")
+    return ("IS 800 Table 2 welded rows, 3.7.2(d) effective section of a slender web, 8.2.2 LTB between restraints, "
+            "8.4.2 shear buckling, 9.3 interaction, 7.1.2 compression")
+
+
 def _peb_head(cfg, pkg, peb):
     out = ["<h2>PEB &mdash; web-tapered welded portal frames (stepped model)</h2>",
            "<p>Every web-tapered member is modelled as prismatic welded-I segments (depth at each segment's "
-           "mid-length); every segment end (station) is checked with the exact local section (IS 800 Table 2 welded "
-           "rows, 3.7.2(d) effective section of a slender web, 8.2.2 LTB between restraints, 8.4.2 shear buckling, "
-           "9.3 interaction, 7.1.2 compression). Design rulings applied (Steltic India defaults for PEB; the design "
-           "engineer can change each one):</p>",
+           "mid-length); every segment end (station) is checked with the exact local section (%s). Design rulings "
+           "applied (Steltic India defaults for PEB; the design engineer can change each one):</p>" % _station_clauses(cfg),
            _tab(["Steltic design ruling", "as applied"], rulings_applied(cfg))]
     # members
     rows = []
