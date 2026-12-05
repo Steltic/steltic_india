@@ -14,8 +14,9 @@
                      lambda_cr = AF / (AF - 1) with AF the second-order / first-order sway ratio of each frame under the
                      factored gravity set with a small lateral perturbation; B-2.1 (lambda_cr > 5).
   * tonnage          steel take-off of the analysis model by group (primary / bracing / crane / canopy), plus the
-                     declared secondary members (cfg['peb_secondary'] -- e.g. the IS 801 purlins and girts designed by
-                     the CFS engine) -> kg and kg/m2 of plan area.
+                     connection plates -> kg and kg/m2 of plan area (the designed steel); the purlins and girts
+                     (cfg['peb_secondary'], design by others since 2026-12) are a separate nominal line
+                     'secondary - by others (nominal)', outside the designed total.
 Units N, mm, MPa.
 """
 from __future__ import annotations
@@ -608,14 +609,20 @@ def E_Ipack(sec):
     return E.Ipack(sec)
 
 
+SECONDARY_BY_OTHERS_LABEL = "secondary – by others (nominal)"
+
+
 def tonnage(cfg, info, length, role_of, peb=None):
     """Steel take-off of the analysis model: {group: kg} + plan area + kg/m2.  Groups: primary (frame columns and
     rafters incl. the gable frames), bracing (braces, eave struts and the declared roof-bracing struts), crane
     (gantry girders: cfg['peb_mass_groups']['crane'] element tags / sections; brackets: a secondary_members record
     with 'group': 'crane'), canopy
-    (cfg['peb_mass_groups']['canopy'], and by default the peb_build canopy members), secondary (cfg['peb_secondary'] records: purlins, girts, sag rods ...)."""
+    (cfg['peb_mass_groups']['canopy'], and by default the peb_build canopy members), connections.
+    2026-12 (owner decision, D-T5 rewritten): the purlins and girts (cfg['peb_secondary'] records) are designed by
+    others; their nominal mass from the declared sections is reported apart, res['secondary_by_others'] = {label, kg,
+    kg_per_m2, items, basis}, and is NOT in res['kg'], res['total_kg'] or res['kg_per_m2'] (the designed steel)."""
     mg = (cfg or {}).get("peb_mass_groups") or {}
-    out = {"primary": 0.0, "bracing": 0.0, "crane": 0.0, "canopy": 0.0, "secondary": 0.0, "connections": 0.0}
+    out = {"primary": 0.0, "bracing": 0.0, "crane": 0.0, "canopy": 0.0, "connections": 0.0}
     by_el = {}
     for (t, kind, sec, n1, n2) in info["ele"]:
         L = length.get(t, 0.0)
@@ -654,8 +661,9 @@ def tonnage(cfg, info, length, role_of, peb=None):
         if s_.get("kind") == "strut" and s_.get("mass_kg") is not None:
             g_ = s_.get("group") or "bracing"     # e.g. 'crane' for the crane brackets of a crane shed
             out[g_] = out.get(g_, 0.0) + float(s_["mass_kg"])
-    for r in (cfg.get("peb_secondary") or []):
-        out[r.get("group", "secondary")] = out.get(r.get("group", "secondary"), 0.0) + float(r.get("mass_kg") or 0.0)
+    bo_items = [{"id": r.get("id"), "kind": r.get("kind"), "section": r.get("section"),
+                 "kg": round(float(r.get("mass_kg") or 0.0), 1)} for r in (cfg.get("peb_secondary") or [])]
+    bo_kg = sum(x["kg"] for x in bo_items)
     out["connections"] += float((cfg.get("peb_connection_mass_kg") or 0.0))
     import roof_geometry as RG
     area = sum(RG.plane_area_mm2(pl) for pl in RG.planes(cfg)) / 1e6 if RG.has_planes(cfg) else None
@@ -665,9 +673,15 @@ def tonnage(cfg, info, length, role_of, peb=None):
     if area:
         res["kg_per_m2"] = {k: round(v / area, 2) for k, v in out.items()}
         res["kg_per_m2"]["total"] = round(tot / area, 2)
-    res["basis"] = ("analysis-model members by group (element mass = A L 7850 kg/m3; stepped segments at their own "
-                    "depth) + declared secondary records (cfg['peb_secondary']) + connection plates "
-                    "(cfg['peb_connection_mass_kg'])")
+    res["basis"] = ("designed steel: analysis-model members by group (element mass = A L 7850 kg/m3; stepped segments "
+                    "at their own depth) + declared struts + connection plates (cfg['peb_connection_mass_kg']); the "
+                    "purlins and girts (design by others) are listed apart and are not in this total")
+    if bo_items:
+        res["secondary_by_others"] = {
+            "label": SECONDARY_BY_OTHERS_LABEL, "kg": round(bo_kg, 1),
+            "kg_per_m2": round(bo_kg / area, 2) if area else None, "items": bo_items,
+            "basis": "nominal mass of the declared purlin / girt sections and layout (cfg['peb_secondary']); design by "
+                     "others (manufacturer load-span tables); excluded from the designed total"}
     res["by_element"] = {str(t): {"group": g, "kg": round(kg, 2)} for t, (g, kg) in by_el.items()}
     return res
 

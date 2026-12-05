@@ -194,6 +194,9 @@ Design the feature for this envelope; reject or flag anything outside it.
 
 ### 5.5 Secondary members
 
+> **Superseded 2026-12 (owner decision):** the purlins and girts are positioned only and designed by others
+> (manufacturer load-span tables); the CFS engine is no longer run (`CHANGES_2026-12-purlins-by-others.md`).
+
 * Purlins and girts are designed in `steltic_CFS_india` (IS 801 / IS 811). **Recommendation for D-T5: run the CFS
   engine for the gold examples in this scope.** PEB engineers compare whole-building kg/m² (primary + secondary +
   bracing); a figure without purlins and girts will not be believed. Minimum: a hub batch step that runs the CFS

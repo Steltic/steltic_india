@@ -3,7 +3,8 @@
 * a job spec inferred from a PEB job's own cfg.py (scripts/peb_lever_infer.py), so a Hub project needs no
   hand-written spec in scripts/peb_lever_jobs.py;
 * `--list-variants --json`: the runner's switches, each job's spec source and its variants per ladder (no run);
-* `--cfs-python`: the CFS engine (purlin / girt design) in its own interpreter;
+* `--cfs-python` / `--cfs-root`: deprecated (2026-12) and ignored -- the purlins and girts are by others and the CFS
+  engine is never run;
 * `--progress-json`: one machine-readable line per progress event.
 
 Nothing here sizes a shed: the inference builds the small test portal of tests/fixtures/peb_levers_mini once (no
@@ -16,7 +17,6 @@ import argparse
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import time
@@ -39,14 +39,11 @@ SCRIPT = os.path.join(ROOT, "scripts", "peb_lever_study.py")
 
 
 def _mini_job(root, name="MY_PEB_SHED"):
-    """The mini test portal as an engineer's own PEB job: cfg.py plus a secondary design script (its PURLIN / GIRT /
-    FY constants are all the inference reads from it)."""
+    """The mini test portal as an engineer's own PEB job: its cfg.py only (2026-12: no secondary design script is
+    needed -- the purlins and girts are by others)."""
     d = os.path.join(str(root), name)
-    os.makedirs(os.path.join(d, "secondary"))
+    os.makedirs(d)
     shutil.copy(os.path.join(MINI, "cfg.py"), os.path.join(d, "cfg.py"))
-    with open(os.path.join(d, "secondary", "secondary_is801.py"), "w") as f:
-        f.write('PURLIN = {"section": "LZ200X60X20X2", "spacing_mm": 1500.0}\n'
-                'GIRT = {"section": "LZ200X60X20X2", "spacing_mm": 1500.0}\nFY = 240.0\n')
     return d
 
 
@@ -59,7 +56,7 @@ def mini(tmp_path_factory):
 # ------------------------------------------------------------------------------------------- spec inference
 def test_spec_is_inferred_from_the_jobs_cfg(mini):
     """The mini portal's spec, as tests/test_peb_levers_2026_10.SPEC writes it by hand (the fabrication limits are the
-    briefs' defaults here), plus the fields the study needs (Lr, secondary, brace)."""
+    briefs' defaults here), plus the fields the study needs (Lr, brace)."""
     spec = INF.infer_spec(mini)
     assert spec["_source"] == "inferred from cfg.py"
     assert spec["job"] == "MY_PEB_SHED"
@@ -71,9 +68,7 @@ def test_spec_is_inferred_from_the_jobs_cfg(mini):
     assert (spec["frame_line"], spec["base"], spec["dado_height_mm"]) == (1, "pinned", None)
     assert spec["seismic"] == {"zone": "II", "I": 1.0, "R_consts": {"R_Y": "y", "R_X": "x"}, "route": "OMRF"}
     assert spec["Lr_const"] == "LR" and spec["brace"] == {"const": "BRACE"}
-    assert spec["secondary"]["script"] == "secondary/secondary_is801.py"
-    assert spec["secondary"]["consts"] == {"purlin": "PURLIN", "girt": "GIRT", "fy": "FY"}
-    assert spec["secondary"]["span_mm"] == 6000.0
+    assert "secondary" not in spec                    # 2026-12: purlins / girts by others, nothing to size
     assert spec["fab"] == INF.FAB_DEFAULT
     # the wind column of the fixture shares RAF_P's label: the role comes from the main-frame members, and it is said
     assert any("RAF_P" in n and "main-frame" in n for n in spec["_notes"])
@@ -164,9 +159,8 @@ R_Y, R_X = 5.0, 4.5
 
 def _rules_job(tmp_path, monkeypatch, src=SRC, **over):
     d = tmp_path / "RULES_JOB"
-    (d / "secondary").mkdir(parents=True)
+    d.mkdir(parents=True)
     (d / "cfg.py").write_text(src)
-    (d / "secondary" / "secondary_is801.py").write_text("PURLIN = {}\nGIRT = {}\nFY = 240.0\n")
     ns, cfg = _ns(**over)
     ns.update({k: v for k, v in INF.literal_constants(str(d / "cfg.py")).items()})
     peb = _registry()
@@ -192,8 +186,7 @@ def test_inference_rules(tmp_path, monkeypatch):
     assert spec["dado_height_mm"] == 3000.0 and any("lowest girt" in n for n in spec["_notes"])
     assert spec["frame_line"] == 1
     assert spec["seismic"] == {"zone": "IV", "I": 1.0, "R_consts": {"R_Y": "y", "R_X": "x"}, "route": "SMRF_IS18168"}
-    assert spec["secondary"]["nonpermanent"] == {"collateral": 0.2, "pv": 0.15}
-    assert spec["secondary"]["span_mm"] == 7500.0 and spec["Lr_const"] == "LR"
+    assert "secondary" not in spec and spec["Lr_const"] == "LR"
 
 
 def test_inference_names_what_is_missing(tmp_path, monkeypatch):
@@ -246,7 +239,8 @@ def test_list_variants_json_contract(mini):
     c = json.loads(line)
     assert c["contract"] == "peb_lever_study" and c["version"] == L.CONTRACT_VERSION
     o = c["options"]
-    assert o["ladders"] == ["full", "short"] and o["cfs_python"] and o["spec_from_cfg"] and o["progress_json"]
+    assert o["ladders"] == ["full", "short"] and o["spec_from_cfg"] and o["progress_json"]
+    assert o["cfs_python"] is False and o["purlins_girts"] == "by_others"       # 2026-12: no CFS engine
     assert c["progress"]["prefix"] == L.PROGRESS_PREFIX and c["variant_order"] == list(L.VARIANT_ORDER)
     assert EX1 in c["specs"] and "MY_PEB_SHED" not in c["specs"]
     j1 = c["jobs"][EX1]
@@ -259,6 +253,7 @@ def test_list_variants_json_contract(mini):
     assert by["omrf_r3"]["applies"] is False and by["omrf_r3"]["compliance"] == "n/a"
     assert by["cum:ltb_gradient"]["alias"] == "ltb_gradient" and by["cum:ltb_gradient"]["sized"] is False
     assert by["strict"]["sized"] is True
+    assert by["thin_purlins"]["applies"] is False and by["thin_purlins"]["compliance"] == "n/a"
     mj = c["jobs"]["MY_PEB_SHED"]
     assert mj["spec_source"] == L.SPEC_INFERRED and mj["solar"] is False and mj["members"] == ["COL_T", "RAF_P", "RAF_T"]
     assert any("RAF_P" in n for n in mj["spec_notes"])
@@ -276,32 +271,14 @@ def test_code_status_reads_like_the_outputs():
         assert ('class="tag nc"' in tag) == (cs(s) == "not compliant")
 
 
-# ------------------------------------------------------------------------------------------- --cfs-python
-def _fake_python(tmp_path, out):
-    """An 'interpreter' that records its arguments and answers like the secondary-candidates probe."""
-    p = tmp_path / "fake_cfs_python"
-    p.write_text("#!/bin/sh\necho \"$@\" >> %s\necho '[[\"LZ200X60X20X2\", 200.0, 2.0, 5.5]]'\n" % out)
-    p.chmod(p.stat().st_mode | stat.S_IEXEC)
-    return str(p)
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="a shell-script interpreter")
-def test_the_cfs_engine_runs_in_its_own_interpreter(tmp_path, monkeypatch):
-    assert A.cfs_python() == sys.executable
-    log = tmp_path / "calls.txt"
-    monkeypatch.setattr(A, "CFS_PY", _fake_python(tmp_path, log))
-    rows = A.secondary_candidates("IS811_Fy240", str(tmp_path / "cfs"), "LZ200X60X20X2", 6000.0)
-    assert rows == [["LZ200X60X20X2", 200.0, 2.0, 5.5]]
-    assert "-I -c" in log.read_text()
-
-
-def test_cfs_python_is_checked_before_any_sizing(tmp_path):
-    with pytest.raises(SystemExit) as e:
-        L.check_cfs_python(sys.executable, str(tmp_path / "no_cfs_checkout"))
-    assert "cannot import the CFS engine" in str(e.value)
-    with pytest.raises(SystemExit) as e:
-        L.check_cfs_python(str(tmp_path / "no_python"), str(tmp_path))
-    assert "cannot be run" in str(e.value)
+# ------------------------------------------------------------------------------------------- --cfs-python (gone)
+def test_the_cfs_engine_hooks_are_gone():
+    """2026-12 (owner decision): purlins and girts are by others -- the sizer has no secondary step and no CFS
+    interpreter, and the study runner no longer probes one (--cfs-python / --cfs-root are accepted and ignored)."""
+    for name in ("CFS_PY", "cfs_python", "design_secondary", "secondary_candidates", "secondary_gold",
+                 "SECONDARY_WORKER"):
+        assert not hasattr(A, name), name
+    assert not hasattr(L, "check_cfs_python")
 
 
 # ------------------------------------------------------------------------------------------- --progress-json

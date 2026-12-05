@@ -24,8 +24,8 @@ what each field means).  The four PEB golds have hand-written specs; any other P
                   without a brittle dado
   seismic         zone and I from cfg['seis'], the R constants (R_Y / R_X), the route from the transverse system
   Lr_const        the roof imposed-load constant (the literal whose value is cfg['Lr'])
-  secondary       the job's secondary/*.py script with PURLIN / GIRT / FY, the collateral / PV loads, the purlin span
-                  (the frame spacing SX)
+  (secondary      not inferred since 2026-12: the purlins and girts are designed by others and keep the job's
+                  declared sections, so the sizer needs no secondary script)
   brace           the brace constant (BRACE), when the job has one
 
 The job's model is built once (cfg['custom_build'], no analysis), as the engine builds it: the member roles come from
@@ -419,34 +419,11 @@ def _infer_here(job_dir):
     if seis.get("zone") is None:
         why.append("no seismic zone (cfg['seis']['zone'])")
 
-    # -- roof imposed load, secondary design, brace
+    # -- roof imposed load, brace (2026-12: no secondary design -- the purlins and girts are by others)
     Lr_const = next((n for n in lit if re.match(r"^L_?R(_.*)?$", n) and isinstance(lit[n], (int, float))
                      and cfg.get("Lr") is not None and abs(float(lit[n]) - float(cfg["Lr"])) < 1e-9), None)
     if not Lr_const:
         why.append("no roof imposed-load constant (LR = cfg['Lr'])")
-    sec = None
-    sd = os.path.join(job_dir, "secondary")
-    for f in sorted(os.listdir(sd)) if os.path.isdir(sd) else []:
-        if not f.endswith(".py"):
-            continue
-        try:
-            names = {n.id for node in ast.parse(open(os.path.join(sd, f), encoding="utf-8").read()).body
-                     if isinstance(node, ast.Assign) for t in node.targets for n in ([t] if isinstance(t, ast.Name) else
-                                                                                     getattr(t, "elts", []))
-                     if isinstance(n, ast.Name)}
-        except SyntaxError:
-            continue
-        if {"PURLIN", "GIRT", "FY"} <= names:
-            sec = "secondary/" + f
-            break
-    span = ns.get("SX") if isinstance(ns.get("SX"), (int, float)) else cfg.get("SX")
-    if not sec:
-        why.append("no secondary design script (secondary/*.py with PURLIN, GIRT and FY, run with the CFS engine)")
-    if not isinstance(span, (int, float)):
-        why.append("no frame spacing (SX) for the purlin span")
-    npd = {"collateral": float(cfg.get("D_roof_collateral") or 0.0)}
-    if float(cfg.get("D_roof_pv") or 0.0) > 0.0:
-        npd["pv"] = float(cfg["D_roof_pv"])
     brace = "BRACE" if isinstance(lit.get("BRACE"), str) else None
     if not brace:
         notes.append("no BRACE constant: the tension-rod lever and the OCBF brace re-sizing are not available")
@@ -464,8 +441,6 @@ def _infer_here(job_dir):
         "frame_line": int(frame_line), "base": base, "dado_height_mm": dado,
         "seismic": {"zone": str(seis["zone"]), "I": float(seis.get("I") or 1.0), "R_consts": R_consts, "route": route},
         "Lr_const": Lr_const,
-        "secondary": {"script": sec, "consts": {"purlin": "PURLIN", "girt": "GIRT", "fy": "FY"},
-                      "nonpermanent": npd, "span_mm": float(span)},
         "_source": "inferred from cfg.py",
         "_notes": notes,
     }
