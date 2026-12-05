@@ -97,8 +97,9 @@ def plastic_brace(gold_brace, grade="E250 B0"):
 
 
 # The physical clear height of the fixed SMRF column bases (IS 18168 9.3 shear 2.2 Ry Mpc / Hc), which the 2026 path
-# needs declared for a subdivided tapered column: eave height less the knee rafter depth (IN_Ex4: 10 500 - 600)
-BASE_HC_MM = {"IN_Ex4_PEB_warehouse_SMRF_Zone4_NCR": 9900.0}
+# needs declared for a subdivided tapered column: eave height less the knee rafter depth (IN_Ex4: 10 500 - 600; IN_Ex2: 13 000 - 600)
+BASE_HC_MM = {"IN_Ex4_PEB_warehouse_SMRF_Zone4_NCR": 9900.0,          # 10 500 - 600
+              "IN_Ex2_PEB_GradeA_warehouse_multispan_Bhiwandi": 12400.0}  # 13 000 - 600
 
 
 def run(job, route, a):
