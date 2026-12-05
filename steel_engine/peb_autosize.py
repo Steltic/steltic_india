@@ -79,6 +79,183 @@ SECONDARY_BY_OTHERS = "by others (manufacturer load-span tables); declared secti
 # design_status reasons that need the report (not built in a sizing run): never a reason to reject a design
 REPORT_ONLY_WAIVERS = (r"grounding record not available \(report not built\)",)
 
+# ------------------------------------------------------------------------------ IS 800:2026 re-size (Dec 2026)
+# Section 18 class rows the sizer screens (LocalModel._class26_consts) and the class each requires
+CLASS26_ROWS = {"frame_member_class": "compact",        # 18.10.3.1 / .2 OMF: plastic or compact
+                "smf_beam_class": "plastic",            # 18.11.3.1 SMF: plastic at a potential hinge (none declared)
+                "smf_column_class": "plastic",
+                "scbf_column_plastic": "plastic"}       # 18.8.4.1 SCBF columns
+# design_status reasons of every 2026 run that do not depend on the design: the edition review notes
+EDITION_2026_WAIVERS = (r"^Fourth-revision review is open",
+                        r"^14\.1\.2\.1 prints a plus under the radical")
+# Section 18 / connection rows 'not evaluated' for want of a detailing declaration (hinge positions, joint rigidity,
+# bolt type, lateral support capacity, base clear height ...): the engineer's declarations, not a size; a sizing run
+# reports them and does not size against them.  A member check that is not evaluated stays blocking.
+DECLARATION_WAIVERS = (r"^capacity_design\.checks\.\S+ not evaluated$",
+                       r"^connection '[^']*' / [^:]*: \S+: not evaluated")
+ANCHOR_MIN_2026 = 6        # IS 800:2026 14.4.3: slab bases transferring earthquake forces, at least six anchors
+NDF_R = 1.5                # IS 800:2026 18.3.4
+
+
+def raise_anchor_minimum(cfg, n_min=ANCHOR_MIN_2026):
+    """IS 800:2026 14.4.3 (re-size rule "_anchor_min_2026"): every declared slab base (an 'anchors' record with an
+    integer n_total, no stiffeners / gussets) gets at least n_min anchors; the tension anchors and the layout pitch are
+    kept (conservative).  Returns [(path, old, new)] of the bases raised."""
+    out, seen = [], set()
+
+    def walk(o, path):
+        if id(o) in seen:
+            return
+        seen.add(id(o))
+        if isinstance(o, dict):
+            a = o.get("anchors")
+            if (isinstance(a, dict) and isinstance(a.get("n_total"), int) and a["n_total"] < n_min
+                    and not o.get("stiffeners") and not o.get("gussets")):
+                out.append((path, a["n_total"], n_min))
+                a["n_total"] = n_min
+            for k, v in o.items():
+                walk(v, path + "/" + str(k))
+        elif isinstance(o, list):
+            for i, v in enumerate(o):
+                walk(v, "%s[%d]" % (path, i))
+    walk(cfg.get("connections"), "connections")
+    return out
+
+
+def declare_strut_support_stiffeners(cfg):
+    """IS 800:2026 15.4.2.2(a) (re-size rule "_strut_support_stiffeners"): a declared secondary strut that is part of a
+    frame line (the gable rafter acting as the roof-girder chord, IN_Ex1 / IN_Ex3) sits on the cap / end plates of its
+    supporting columns; they are taken as its support stiffeners, the assumption the engine makes for the knee / apex
+    plates of the frame members (flagged in the report).  A declared value is kept.  Returns the ids declared."""
+    out = []
+    for s_ in cfg.get("secondary_members") or []:
+        if (isinstance(s_, dict) and str(s_.get("kind") or "").lower() == "strut" and s_.get("support_stiffeners") is None
+                and str(s_.get("section") or "").upper().startswith(("WI", "TI"))):
+            s_["support_stiffeners"] = True
+            out.append(s_.get("id"))
+    return out
+
+
+CATALOGUE_RX = re.compile(r"^(CHS|SHS|RHS|WPB|NPB|ISMB|ISHB|ISWB|ISLB|ISMC|ISA)")
+
+
+def _catalogue_family(label):
+    import sections as S
+    fam = re.match(r"[A-Z]+", label).group(0)
+    return S.list_chs(fam) if fam in ("CHS",) else S.list_is808(fam)
+
+
+def reselect_catalogue(run_dir, cfg_py, margin=0.95, log_fn=None):
+    """IS 800:2026 re-size (Dec 2026): the catalogue members the auto-sizer does not size (braces, CHS / WPB struts,
+    CHS gravity columns, declared secondary struts).  For every catalogue section with a member or secondary strut
+    above D/C 1.0 in the run, the lightest section of its family (no smaller area or radius of gyration) for which
+    the exact checks of every element / strut on that section, with the run's forces (members) or the job script's
+    demands (struts), are found and within `margin`.  Only sections the job's cfg.py names in a top-level string
+    constant can be overridden.  Returns ({constant: new section}, [notes])."""
+    import design_pipeline as DP
+    import sections as S
+    d = os.path.join(run_dir, "design")
+    pkg = json.load(open(os.path.join(d, "calc_package.json")))
+    dump = json.load(open(os.path.join(d, "peb_element_inputs.json")))
+    mcf = json.load(open(os.path.join(d, "member_combo_forces.json")))["elements"]
+    snap = json.load(open(os.path.join(d, "cfg_snapshot.json")))
+    cfg = snap.get("cfg") if isinstance(snap.get("cfg"), dict) else snap
+    consts = {}
+    for node in ast.parse(open(cfg_py, encoding="utf-8").read()).body:      # NAME = "x" and A, B = "x", "y"
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        tg, val = node.targets[0], node.value
+        pairs = ([(tg, val)] if isinstance(tg, ast.Name) else
+                 list(zip(tg.elts, val.elts)) if isinstance(tg, ast.Tuple) and isinstance(val, ast.Tuple) else [])
+        for t_, v_ in pairs:
+            if isinstance(t_, ast.Name) and isinstance(v_, ast.Constant) and isinstance(v_.value, str):
+                consts.setdefault(v_.value, []).append(t_.id)
+    failing = set()
+    for m in pkg.get("members") or []:
+        lab = (m.get("inputs") or {}).get("section") or str(m.get("id", "")).split("-", 1)[-1]
+        if isinstance(m.get("DC"), (int, float)) and m["DC"] > 1.0 and CATALOGUE_RX.match(lab):
+            failing.add(lab)
+    for m in pkg.get("secondary_members") or []:
+        lab = str(m.get("section") or "")
+        if isinstance(m.get("DC"), (int, float)) and m["DC"] > 1.0 and CATALOGUE_RX.match(lab):
+            failing.add(lab)
+    picks, notes = {}, []
+    for lab in sorted(failing):
+        if lab not in consts:
+            notes.append("%s fails but no cfg.py constant names it: not re-selected" % lab)
+            continue
+        p0 = S.props(lab)
+        els = [(t, e) for t, e in dump.items() if e["member"]["section"] == lab]
+        struts = [s_ for s_ in cfg.get("secondary_members") or []
+                  if s_.get("section") == lab and str(s_.get("kind") or "").lower() == "strut"]
+        cands = []
+        for c in _catalogue_family(lab):
+            try:
+                p = S.props(c)
+            except Exception:
+                continue
+            if p["A"] >= p0["A"] - 1e-6 and min(p["rx"], p["ry"]) >= min(p0["rx"], p0["ry"]) - 1e-6 and c != lab:
+                cands.append((p["A"], c))
+        best = None
+        for _, c in sorted(cands):
+            ok = True
+            for t, e in sorted(els, key=lambda te: -(te[1].get("dc") or 0.0)):
+                recs = (mcf.get(str(t)) or {}).get("records") or {}
+                r = DP.member_checks_is800(cfg, {"member": dict(e["member"], section=c), "kind": e["kind"],
+                                                 "records": recs})
+                if not r.get("found") or not isinstance(r.get("dc"), (int, float)) or r["dc"] > margin:
+                    ok = False
+                    break
+            for s_ in struts if ok else []:
+                r = DP.secondary_strut_checks(cfg, dict(s_, section=c))
+                if not isinstance(r.get("DC"), (int, float)) or r["DC"] > margin:
+                    ok = False
+                    break
+            if ok:
+                best = c
+                break
+        if best:
+            for k in consts[lab]:
+                picks[k] = best
+            notes.append("%s -> %s (%s; %d elements, %d struts at D/C <= %.2f)"
+                         % (lab, best, "/".join(consts[lab]), len(els), len(struts), margin))
+        else:
+            notes.append("%s: no section of its family passes at D/C <= %.2f" % (lab, margin))
+    for n in notes:
+        (log_fn or log)("    catalogue: " + n)
+    return picks, notes
+
+
+def route_2026(spec, route, geometry=None):
+    """(extra_overrides, cfg_patch, rules, waivers, note) of one IS 800:2026 seismic route of a PEB job.
+
+    'ndf'     -- 18.3.5: the single-storey industrial frames of both directions designed as non-ductile frames, R 1.5
+                 (18.3.4); 18.4-18.12 (class, material, detailing) do not apply.  geometry = the 18.13 / 18.3.5 inputs
+                 (storeys, regular, height_mm, span_mm, width_mm, connection_strength_ratio).
+    'ductile' -- the declared OMF / SMF / OCBF / SCBF systems with the 18.3 R of each direction (ruling R7); members
+                 of SMF jobs in E250 B0 (18.11.1; 18.8.2.1 braces E250 B); the Section 18 class rows are screened by
+                 the sizer (CLASS26_ROWS).
+    Both: the 14.4.3 anchor minimum ("_anchor_min_2026"), the welded secondary struts' support stiffeners
+    ("_strut_support_stiffeners", 15.4.2.2(a)), the edition notes and the declaration rows waived."""
+    patch = {"is800_edition": "2026"}
+    ov, rules = {}, {"_anchor_min_2026": True, "_strut_support_stiffeners": True}
+    waivers = EDITION_2026_WAIVERS + DECLARATION_WAIVERS
+    if route == "ndf":
+        for c in (spec["seismic"].get("R_consts") or {}):
+            ov[c] = NDF_R
+        patch.update({"system": "NDF", "system_x": "NDF", "system_y": "NDF", "apply_is18168": False,
+                      "load_plan/seismic_summary/system": "NDF", "ndf": dict(geometry or {})})
+        note = "IS 800:2026 18.3.5 non-ductile frames, R 1.5 (18.3.4) in both directions"
+    elif route == "ductile":
+        smf = "SMRF" in str(spec["seismic"].get("route") or "").upper()
+        if smf:
+            patch["steel_grade"] = "E250 B0"
+        note = ("declared systems, 18.3 R per direction (R7); Section 18 class rows screened" +
+                ("; members E250 B0 (18.11.1)" if smf else ""))
+    else:
+        raise ValueError("route must be 'ndf' or 'ductile'")
+    return ov, patch, rules, waivers, note
+
 
 def log(*a):
     s = " ".join(str(x) for x in a)
@@ -635,6 +812,10 @@ def frame_worker(run_dir):
             for k, val in (v.get("cfg_patch") or {}).items():
                 _set_path(cfg, k, val)
             rules = dict(v.get("rules") or {})
+            if rules.pop("_anchor_min_2026", None):
+                res["anchors_raised"] = raise_anchor_minimum(cfg)
+            if rules.pop("_strut_support_stiffeners", None):
+                res["strut_support_stiffeners"] = declare_strut_support_stiffeners(cfg)
             rules["_dump_element_inputs"] = True
             cfg["peb_rules"] = rules
             faces = joint_faces(mod.__dict__, cfg, v.get("job_spec") or {})
@@ -899,6 +1080,7 @@ class LocalModel:
         self._pz_cache = {}
         self.pz = self._pz_rows()
         self.is18 = self._is18()
+        self.class26 = self._class26_consts()
         self.knees = self._knee_joints()
         self.knee_shear0 = self._knee_shear0()
         self.base_info = self._bases()
@@ -912,6 +1094,59 @@ class LocalModel:
         lab = self.members[mid]["section"]
         c = self.const_of_label.get(lab)
         return x[c] if c else lab
+
+    def _class26_consts(self):
+        """IS 800:2026 re-size (Dec 2026): {constituent: 'plastic' | 'compact'} of the constituents the last full run
+        classed in a Section 18 class row (CLASS26_ROWS: 18.10.3 OMF members plastic or compact; 18.11.3.1 SMF
+        members and 18.8.4.1 SCBF columns plastic -- compact passes an SMF row only with a declared hinge position,
+        which a sizing run does not make).  Empty off the 2026 path and for a non-ductile frame (18.3.5 NDF: no class
+        rule)."""
+        from is800_edition import design_edition
+        if design_edition(self.cfg) != "2026":
+            return {}
+        el2c = {}
+        for c in self.x0:
+            for mid in self.mem_of_const.get(c) or []:
+                for t in self.el_of_mem.get(mid) or []:
+                    el2c[str(t)] = c
+        need = {}
+        for r in ((self.pkg.get("capacity_design") or {}).get("section12") or {}).get("checks") or []:
+            req = CLASS26_ROWS.get(r.get("id"))
+            c = el2c.get(str(r.get("member") or "").lstrip("e")) if req else None
+            if c is not None and need.get(c) != "plastic":
+                need[c] = req
+        if need:
+            self._mcf_fields = json.load(open(os.path.join(self.run_dir, "design", "member_combo_forces.json")))["fields"]
+        return need
+
+    def _class26_of(self, c, p, fy):
+        """The least favourable IS 800:2026 Table 2 class of section p over the earthquake records of constituent c,
+        each member end with its concurrent N, Mz and My (india_is800_s12._seismic_class_2026, the full run's rule);
+        None with no earthquake record."""
+        import india_is800_2026 as R26
+        order = {"plastic": 1, "compact": 2, "semi-compact": 3, "slender": 4}
+        F = self._mcf_fields
+        ix = {k: F.index(k) for k in ("N", "Mmaj_i", "Mmaj_j", "Mmin_i", "Mmin_j") if k in F}
+        eq = self._eq_labels()
+        seen, worst = set(), None
+        for mid in self.mem_of_const.get(c) or []:
+            for t in self.el_of_mem[mid]:
+                for lab, r in (self.envt.get(t, {}).get("records") or {}).items():
+                    if lab not in eq:
+                        continue
+                    P = -float(r[ix["N"]])
+                    for e in ("i", "j"):
+                        mz = float(r[ix["Mmaj_" + e]]) if "Mmaj_" + e in ix else None
+                        my = float(r[ix["Mmin_" + e]]) if "Mmin_" + e in ix else 0.0
+                        key = (round(P, -2), round(mz or 0.0, -4), round(my, -4))
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        cls = R26.section_class(p, fy, loading="bending", axial_only=False, P_N=P, Mz_Nmm=mz,
+                                                My_Nmm=my).get("section_class")
+                        if order.get(cls, 0) > order.get(worst, 0):
+                            worst = cls
+        return worst
 
     def _is18(self):
         import peb_checks as PC
@@ -1216,9 +1451,21 @@ class LocalModel:
                     # review finding 7 (2026-11-06): the 12.11.3.1 screen classifies as the full run's Section 12 gate
                     # (india_is800_s12.table2_class_by_combination): D-T11 for the gates, the hinge state of each
                     # earthquake record
-                    sc = self._class_with_N(c, p, fy)
+                    sc = None if self.class26 else self._class_with_N(c, p, fy)   # 2026: the screen below
                     if sc is not None and sc not in ("plastic", "compact"):
                         out = (False, "IS 800 12.11.3.1 %s not compact" % s_)
+                        break
+            if out[0] and c in self.class26:
+                # IS 800:2026 re-size (Dec 2026): 18.10.3 (OMF members plastic or compact), 18.11.3.1 / 18.8.4.1
+                # (SMF members, SCBF columns plastic), as the full run classes them (_class26_of)
+                grade = self.cfg.get("steel_grade") or "E350"
+                need = ("plastic",) if self.class26[c] == "plastic" else ("plastic", "compact")
+                for s_ in [PB.section_at(lab, f) for f in ((0.0, 1.0) if k == "tapered" else (0.0,))]:
+                    PB.ensure(s_)
+                    sc = self._class26_of(c, S.props(s_), fy_of(s_, grade))
+                    if sc is not None and sc not in need:
+                        out = (False, "IS 800:2026 Section 18 class: %s is %s (%s required)"
+                               % (s_, sc, " or ".join(need)))
                         break
         self._t2_cache[key] = out
         return out
