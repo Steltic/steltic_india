@@ -58,9 +58,13 @@ This was found while tracing the Ex1 / Ex3 WI300 gable corner columns (D/C 1.37â
 
 - **NDF bases.** An NDF-only job returned the 18.13 rows alone, so the 14.4 column bases were never checked (the connection rows read "column_base not declared"). The bases are now checked as non-SFRS bases: no 18.12 capacity moment or 1.2 Vd. A base whose column carries earthquake forces still needs the 14.4.3 six anchors.
 - **Secondary struts and members** now pass a declared `support_stiffeners` to the 2026 check. Before, a slender-web secondary strut (the gable rafter acting as the roof-girder chord) could not be evaluated at all.
+- **NDF rafter ends at a PEB knee.** On a frame without Section 18 moment-frame connection rows (NDF, or no seismic system), the rafter's rigid end at a PEB knee went to the gravity-beam branch. It was checked as the job's default beam-end shear tab: on the re-sized Ex1, D/C 2.36 on an 89 kN bolt group under the knee shear.
+  - It is now recorded as the knee's end-plate joint. The moment is checked in `conn-peb-knee-*` (1.2 Mp of the face section, which covers the 18.13.3 full member capacity).
+  - The shear is checked on the knee spec's declared `shear` bolt group under the V + N resultant, as the 18.10.4.1(d) row checks it on a moment frame. On Ex1 that is D/C 0.30.
 
 ## Tests
 
 - `tests/test_is800_2026_section18.py`: 13 tests.
+- `tests/test_peb_2026_10.py::test_ndf_rafter_knee_end_is_the_knee_joint_not_a_shear_tab`: the mini portal as an NDF frame.
 - `test_normal_member_entry_and_legacy_replay` updated for the tension fallback.
 - New cfg and member keys are documented in `contract/IS800_2026.md`.

@@ -1943,6 +1943,25 @@ def design_india(name, cfg, outdir):
                 return False
         return True
 
+    def _peb_knee_group(tags):
+        """IS 800:2026 re-size (Dec 2026): PEB rafter elements that meet a knee joint (a column below) at an end that
+        is not released -- a moment joint on a frame without Section 18 moment-frame connection rows."""
+        if _PB is None or not _peb:
+            return False
+        if G.section12_system(cfg) and S12.normalize_system(cfg.get("system")) in ("SMF", "OMF"):
+            return False
+        rel_ = info0.get("beam_rel") or {}
+        knees_ = {j.get("node") for j in (md.get("joints") or [])
+                  if any(c.get("position") == "below" for c in (j.get("columns") or []))}
+        for t in tags:
+            if not _PB.element(t) or (_PB.member_of(t) or {}).get("kind") != "rafter":
+                return False
+            r_ = (rel_.get(t) or ("none",))[0]
+            ends_ = [nd for k_, nd in (("I", reg[t][2]), ("J", reg[t][3])) if nd in knees_ and r_ not in ("both", k_)]
+            if not ends_:
+                return False
+        return True
+
     def _conn_group(key, tags):
         kind, sec, role = key
         if role.startswith("truss_"):
@@ -2061,6 +2080,35 @@ def design_india(name, cfg, outdir):
                     else:
                         for nm, c in r["checks"].items():
                             checks.append(_row("pinned-end shear connection: %s%s" % (pfx_, nm), c))
+            elif _peb_knee_group(tags):
+                # IS 800:2026 re-size (Dec 2026): a rafter rigid at a PEB knee on a frame with no Section 18 moment-frame
+                # connection rows (18.3.5 NDF, or no seismic system) -- the knee's bolted end-plate joint, not a shear
+                # tab: the moment is checked in conn-peb-knee-* (1.2 Mp of the face section, which covers 18.13.3 full
+                # member capacity), the shear here on the knee spec's declared shear bolt group (its 'shear' block, as
+                # the 18.10.4.1(d) / 12.10.2.4 row checks it on a moment frame) under the V + N resultant
+                ctype = "beam-to-column (PEB knee)"
+                Vd, pfx_ = _vp_demand(tags, g["V"], dem, notes)
+                kn_ = sorted({nd for t in tags for nd in reg[t][2:4] if nd in _joint_nodes})
+                checks.append(_row("rigid end at the PEB knee: moment joint", {
+                    "ok": True, "gate": True, "clause": "IS 800:2026 10.3 / 10.4.7; 18.13.3",
+                    "cite": "the rafter end plate on the column flange at node(s) %s: checked for the knee moment in "
+                            "conn-peb-knee-* (end plate and column flange at 1.2 Mp of the face section, panel, "
+                            "stiffeners)" % kn_}))
+                fsec_ = next((_PB.face_section(t, nd) for t in tags for nd in reg[t][2:4] if nd in _joint_nodes
+                              and _PB.face_section(t, nd)), None) or sec
+                sp_ = CD.spec_for(cfg, "beam_column", fsec_, "beam") or {}
+                sh_ = CD._with_grades(sp_.get("shear"), cfg, sp_) if sp_.get("shear") else None
+                if not sh_:
+                    checks.append(_row("knee joint shear", {
+                        "ok": None, "clause": "IS 800:2026 10.3 / 8.4.1",
+                        "reason": "cfg['connections']['beam_column'] for %s declares no 'shear' bolt group" % fsec_}))
+                else:
+                    sh_ = dict(sh_)
+                    sh_.pop("V_N", None)
+                    r = C_.fin_plate_shear_checks(V_N=Vd, **sh_)
+                    for nm, c in ((r or {}).get("checks") or {}).items():
+                        checks.append(_row("knee joint shear: %s%s" % (pfx_, nm), c))
+                    notes.append("knee joint shear on the declared end-plate shear bolts of %s" % fsec_)
             else:
                 # braced-bay / gravity beam: shear connection under the governing V; a beam end carrying axial force
                 # (collector / chord / flexible deck) is checked for the V + N resultant per combination (GOLD-5)
