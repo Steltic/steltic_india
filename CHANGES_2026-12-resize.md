@@ -1,0 +1,43 @@
+# IS 800:2026 re-size of the PEB golds: sizer class screen and the two seismic routes
+
+December 2026. Stacked on phase 4 (`fix/is800-2026-section18`). The branch also carries the purlin and girt change (`feat/purlins-girts-by-others`, PR #46), because the re-size needs both.
+
+The owner asked for each PEB gold (Ex1–Ex5) to be re-sized under IS 800:2026 on both seismic routes. The owner then picks a route per job from the kg/m² comparison:
+
+- **NDF** (18.3.5, R 1.5): no 18.4–18.12 class or material rules. The 18.13 conditions (single storey, regular, height/span < 1, height/width ≤ 1, full-strength connections) are declared per job in `scripts/peb_resize_2026.py`.
+- **OMF/SMF** (ductile): 18.10.3 requires OMF members to be plastic or compact. 18.11.3.1 and 18.8.4.1 require SMF members and SCBF columns to be plastic. 18.11.1 requires E250 B0 for SMF.
+
+Results are in `IS800-2026-R1/RESULTS-IS800-2026-resize-Ex1-Ex5.md`.
+
+## Sizer (`steel_engine/peb_autosize.py`)
+
+- **`route_2026(spec, route)`** gives the overrides, cfg patch, rules and waivers of a route:
+  - NDF: R 1.5 in both directions, system NDF, and the 18.13 declaration.
+  - Ductile: E250 B0 for SMRF jobs.
+- **2026 class screen.** `LocalModel` reads the Section 18 class rows of the last full run (`CLASS26_ROWS`). It refuses a candidate section whose class falls short. Each element is classed in its own section (the section at the element's mid-length on a tapered member), using that element's earthquake records with concurrent N, Mz and My. This is the full run's rule (`india_is800_s12._seismic_class_2026`).
+- **Repair of an infeasible start.**
+  - A geometry failure keeps a numeric violation: 100 per failing group, plus the distance from the required class (the plate ratios over the limits), plus the d/tw or flange excess. A thicker web that comes closer to compact therefore counts as progress.
+  - Rules the plate ratios do not measure (tf < tw, minimum web, fabrication range, base fit) take the full half-group penalty.
+- **`compact_start`.** Before the descent, each class-screened welded or tapered member gets the lightest tw/tf raise, at the gold depths and flange width, that meets the screen. The descent then also moves depths and widths.
+- **14.4.3 anchors** (`raise_anchor_minimum`). A slab base that transfers earthquake forces gets at least 6 anchors.
+- **Secondary struts.** `declare_strut_support_stiffeners` declares 15.4.2.2(a) support stiffeners on welded secondary struts, such as the gable rafter that acts as the roof-girder chord.
+- **Catalogue members** (`reselect_catalogue`). A failing brace, strut or CHS column is re-picked as the lightest section in its family that does not lose area or r_min, passing every element at D/C ≤ 0.95.
+- **Base plate widening** (`widen_for_key`). The 18.12.2 base shear (case shear or 1.2 Vd) of a minor-axis SFRS base can need a shear key wider than the declared plate allows (key b ≤ the smaller plan side). In that case the smaller side widens in 20 mm steps, up to square. The widening is written to the cfg (`peb_levers_plan_widened`) and listed in the results as a re-detail item.
+- **Waivers.** The pass criterion is still `design_status` with no blocking reason. Three kinds of reason are waived and reported separately:
+  - Edition notes: the open fourth-revision review row, and the 14.1.2.1 print note.
+  - Declarations the sizer cannot make: capacity-design rows that were not evaluated, and connection rows that were not evaluated.
+  - Re-detail items for the fabricator's connection design: catalogue member connections, beam-end shear connections, and beam-end bolt slip.
+
+## Driver (`scripts/peb_resize_2026.py`)
+
+`--jobs-root --work [--job ...] [--routes ndf,ductile] [--max-runs 8]`. Ex5 is sized as Ex1 plus PV, strengthening only (floor). It writes `resize_2026.json` and `resize_2026.md`.
+
+## Reading of Table 2 that drives the ductile route
+
+The 2026 Table 2 web rows (with Note 5 r1 and r2) are implemented in `india_is800_2026.section_class` with r1 taken from the **elastic** stress distribution. So any compressed web at an element end with a small earthquake moment (a pinned base, an inflection point) classes close to uniform compression. Compact then needs d/tw ≤ 33ε, about 28 at E350.
+
+That reading sets the compact webs of the ductile route. Note 5 does not say whether r1 is elastic or plastic. Eurocode 3, which the 2026 table follows, uses the plastic distribution for Classes 1 and 2, With a small axial force that gives r1 ≈ 0.5, so these webs would be judged near the mid-depth row (compact 80ε, about 68 at E350). This is listed as an open owner ruling. The sizer follows the engine as it is.
+
+## Tests
+
+`tests/test_resize_2026.py`: 10 tests.

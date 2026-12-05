@@ -164,7 +164,8 @@ def run(job, route, a):
                    edition_notes=[w for w in waived if any(re.search(p, w) for p in A.EDITION_2026_WAIVERS)],
                    anchors_raised=rj.get("anchors_raised"), strut_support_stiffeners=rj.get("strut_support_stiffeners"),
                    cfg_values=(rj.get("cfg_values") or {}),
-                   bases_widened=bases_widened(os.path.join(work, route, "best", "variant.json")))
+                   bases_widened=bases_widened(os.path.join(work, route, "best", "variant.json")),
+                   concrete_raised=concrete_raised(os.path.join(work, route, "best", "calc_package.json")))
     else:
         last = (res.get("history") or [{}])[-1]
         row.update(passed=False, error="no passing design within %d full runs" % a.max_runs,
@@ -179,6 +180,19 @@ def bases_widened(variant_json):
         return {}
     conn = json.load(open(variant_json)).get("connections") or {}
     return {k: v["plan"] for k, v in conn.items() if isinstance(v, dict) and v.get("plan")}
+
+
+def concrete_raised(calc_package):
+    """{base id: [declared fck, required fck]} of the bases whose plate bearing took the engine's concrete grade rule
+    (india_connections.base_plate_design_biaxial: the lowest IS 456 grade up to M50 at which the bearing passes)."""
+    if not os.path.exists(calc_package):
+        return {}
+    pkg = json.load(open(calc_package))
+    out = {}
+    for c in ((pkg.get("capacity_design") or {}).get("section12") or {}).get("checks") or []:
+        if c.get("fck_required_MPa"):
+            out[str(c.get("member"))] = [c.get("fck_declared_MPa"), c["fck_required_MPa"]]
+    return out
 
 
 def markdown(summary):

@@ -1246,9 +1246,14 @@ def base_checks(system, model_data, cfg):
         p = _props(m)
         fy, _ = _fy(m, p, cfg)
         import inspect as _insp
-        _allowed = set(_insp.signature(C.base_plate_design).parameters) | {"load_cases", "Hc_mm"}
+        _allowed = set(_insp.signature(C.base_plate_design).parameters) | {"load_cases", "Hc_mm", "fck_upgrade",
+                                                                          "fck_max_MPa"}
         geo = {k: v for k, v in b.items() if k in _allowed and k not in ("sfrs_fixed_base", "col_Zp_mm3", "col_fy_MPa",
                                                                        "col_Vd_N", "sfrs_moment_factor", "col_A_mm2")}
+        if cfg.get("base_concrete_upgrade") is False:      # the concrete grade rule (C.base_plate_design_biaxial)
+            geo["fck_upgrade"] = False
+        elif cfg.get("base_fck_max_MPa") and "fck_max_MPa" not in geo:
+            geo["fck_max_MPa"] = float(cfg["base_fck_max_MPa"])
         if fourth:
             # This describes the base throughout the job, including its gravity load cases.
             geo.update(is800_edition="2026",
@@ -1387,15 +1392,19 @@ def base_checks(system, model_data, cfg):
                 per_case.append({"combo": r["combo"], "seismic": seismic, "axis": ax, "dc": r.get("dc"), "ok": r.get("ok"),
                                  "P_N": P, "Mz_Nmm": r["demands"].get("Mz_Nmm", mz), "My_Nmm": my,
                                  "M_Nmm": r["demands"].get("M_Nmm", mz), "V_N": r["demands"].get("V_N", v),
-                                 "T_corner_anchor_N": r["demands"].get("T_corner_anchor_N")})
+                                 "T_corner_anchor_N": r["demands"].get("T_corner_anchor_N"),
+                                 "fck_required_MPa": r.get("fck_required_MPa")})
                 key = (r.get("ok") is False, r.get("ok") is None, r.get("dc") if r.get("dc") is not None else -1)
                 if worst is None or key > worst[0]:
                     worst = (key, r)
         r = worst[1]
         not_eval = [c["combo"] for c in per_case if c["ok"] is None]
+        # the concrete grade rule: the base's foundation / pedestal concrete is the highest grade any case required
+        fck_req = max([c["fck_required_MPa"] for c in per_case if c.get("fck_required_MPa")] or [0.0]) or None
         out.append(_chk("12.12_base" if sfrs else "7.4_base", r.get("dc"), 1.0, clause=cl, member=b.get("id"), cite=ct,
                         ok=r.get("ok"), dc=r.get("dc"), detail=r, governing_combo=r.get("combo"), n_cases=len(per_case),
                         per_case=per_case, not_evaluated_cases=not_eval, sfrs=sfrs, frame_axes=sorted(axes),
+                        fck_required_MPa=fck_req, fck_declared_MPa=geo.get("fck_MPa"),
                         Hc_mm=Hc, Hc_basis=height_basis, physical_column=segmented_parent,
                         base_type="embedded" if embedded else ("stiffened" if b.get("stiffeners") else "slab"),
                         found=r.get("found", True)))

@@ -99,10 +99,15 @@ def test_base_widened_for_an_18_12_2_key():
     cfg = {"connections": {"column_base": {"gable": base}}}
     need = 1.0e6                                     # 1000 kN: no key under a 260 mm side (b <= 250)
     assert A.size_key(need, 30.0, b_max=260.0)[0] == "none_fits"
-    w = A.widen_for_key(cfg, "gable", need, 30.0, 1.0)
-    assert w and set(w["plan"]) == {"B_mm"} and 260.0 < w["plan"]["B_mm"] <= 400.0
+    w = A.widen_for_key(cfg, "gable", 0.95e6, 30.0, 1.0)
+    # the concrete grade rises first (no steel): the key's bearing 0.45 fck b (h - 25) under the declared plate
+    assert w and w["plan"] == {"fck_MPa": w["fck"]} and 30.0 < w["fck"] <= 50.0 and w["b_max"] == 260.0
+    assert A.size_key(0.95e6, 30.0, b_max=260.0)[0] == "none_fits"
+    assert A.shear_key(*w["key"], A.plate_fy(w["key"][1], "E250"), w["fck"])["capacity_N"] >= 0.95e6
+    w = A.widen_for_key(cfg, "gable", 1.3e6, 30.0, 1.0)          # beyond M50 under 260 mm: the plate widens too
+    assert w and w["plan"]["fck_MPa"] == 50.0 and 260.0 < w["plan"]["B_mm"] <= 400.0
     assert w["key"][0] <= w["b_max"] == w["plan"]["B_mm"]
-    assert A.shear_key(*w["key"], A.plate_fy(w["key"][1], "E250"), 30.0)["capacity_N"] >= need
+    assert A.shear_key(*w["key"], A.plate_fy(w["key"][1], "E250"), 50.0)["capacity_N"] >= 1.3e6
     assert A.widen_for_key(cfg, "gable", 1.0e8, 30.0, 1.0) is None          # nothing up to square
     assert A.widen_for_key(cfg, "missing", need, 30.0, 1.0) is None
 

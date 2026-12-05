@@ -713,6 +713,29 @@ def patch_connections(cfg, design, sections):
 
 
 BASE_WIDEN_STEP_MM = 20.0
+BASE_WIDEN_MAX_MM = 200.0
+# IS 456 concrete grades for the shear key's concrete bearing (the key record the sizer builds); plate bearing takes
+# the engine's rule (india_connections.CONCRETE_GRADES_MPA)
+FCK_GRADES_MPA = (30.0, 35.0, 40.0, 45.0, 50.0)
+
+
+def widen_for_plate(cfg, spec, entries, key_dims=None, margin=1.0, floor=None):
+    """IS 800:2026 re-size (Dec 2026): the smallest growth of both plan sides of a slab base (20 mm steps, up to
+    200 mm) under which some plate thickness and anchor diameter pass (size_base_plate).  Returns ({'L_mm', 'B_mm'},
+    {'t', 'd'}) or None."""
+    if not isinstance(spec, dict) or not spec.get("B_mm") or not spec.get("L_mm"):
+        return None
+    L, B = float(spec["L_mm"]), float(spec["B_mm"])
+    # the concrete grade rule is the engine's (india_connections.base_plate_design_biaxial raises fck up to M50 for
+    # plate bearing before a bearing row fails): a plan that still fails needs a larger plate
+    k = 1
+    while k * BASE_WIDEN_STEP_MM <= BASE_WIDEN_MAX_MM + 1e-9:
+        plan = {"L_mm": L + k * BASE_WIDEN_STEP_MM, "B_mm": B + k * BASE_WIDEN_STEP_MM}
+        pl = size_base_plate(cfg, dict(spec, **plan), entries, key_dims=key_dims, margin=margin, floor=floor)
+        if pl:
+            return plan, pl
+        k += 1
+    return None
 
 
 def bkeys_of(cfg):
@@ -728,12 +751,20 @@ def widen_for_key(cfg, base_key, need, fck, margin, floor=None):
         return None
     B, L = float(spec["B_mm"]), float(spec["L_mm"])
     side, lo, hi = ("B_mm", B, L) if B <= L else ("L_mm", L, B)
+    fcks = [fck] + [f for f in FCK_GRADES_MPA if f > fck + 1e-9]
+    for f in fcks[1:]:                       # the concrete grade first (no steel), then the plate width
+        dims, kgk = size_key(need, f, margin=margin, b_max=lo, floor=floor)
+        if dims != "none_fits":
+            return {"plan": {"fck_MPa": f}, "b_max": lo, "key": dims, "key_kg": kgk, "fck": f}
     v = lo
     while v < hi - 1e-9:
         v = min(v + BASE_WIDEN_STEP_MM, hi)
-        dims, kgk = size_key(need, fck, margin=margin, b_max=v, floor=floor)
+        dims, kgk = size_key(need, fcks[-1], margin=margin, b_max=v, floor=floor)
         if dims != "none_fits":
-            return {"plan": {side: v}, "b_max": v, "key": dims, "key_kg": kgk}
+            plan = {side: v}
+            if fcks[-1] > fck:
+                plan["fck_MPa"] = fcks[-1]
+            return {"plan": plan, "b_max": v, "key": dims, "key_kg": kgk, "fck": fcks[-1]}
     return None
 
 
@@ -2446,7 +2477,36 @@ def _governing_cases(per, k=4):
     return [per[i] for i in sorted(keep)]
 
 
-def base_plate_cases(lm, x):
+def _stiffened_slab(spec):
+    """A stiffened slab base (gussets / cross stiffeners) with a declared plate: its plate thickness and anchors are not
+    sizer variables, only its plan (IS 800:2026 re-size, Dec 2026)."""
+    return (isinstance(spec, dict) and bool(spec.get("t_plate_mm")) and bool(spec.get("stiffeners"))
+            and str(spec.get("type") or "").lower() != "embedded" and bool(spec.get("B_mm")) and bool(spec.get("L_mm")))
+
+
+def stiffened_base_ok(cfg, spec, entries, pl, key_dims=None, margin=1.0):
+    """A stiffened base under the candidate cases: no failing row; the concrete bearing rows (the ones its width
+    changes) at D/C <= margin, the others at D/C <= 1 (IS 800:2026 re-size, Dec 2026)."""
+    import india_connections as C
+    for e in entries:
+        geo = _base_geo(cfg, spec, e["sec"], pl, key_dims)
+        for P, mz, my, v in e["cases"]:
+            try:
+                r = C.base_plate_design_biaxial(P_N=P, Mz_Nmm=mz, My_Nmm=my, V_N=v, **geo)
+            except Exception:                                        # noqa: BLE001 -- the full run judges it
+                return False
+            for k, c in (r.get("checks") or {}).items():
+                if not isinstance(c, dict):
+                    continue
+                if c.get("ok") is False:
+                    return False
+                lim = margin if "bearing" in k else 1.0
+                if c.get("dc") is not None and float(c["dc"]) > lim + 1e-9:
+                    return False
+    return True
+
+
+def base_plate_cases(lm, x, include_stiffened=False):
     """{slot: [{'el': tag, 'sec': candidate base section, 'cases': [(P, Mz, My, V)]}]}: per base element of each slab
     base spec, the governing per-case demands of the run's IS 800 12.12 / 7.4 base row; the capacity / minimum
     sub-cases (fixed SFRS bases: 1.2 Mpc or 1.1 Ry Mpc; IS 18168 9.4 minimum) follow the candidate column section in
@@ -2472,7 +2532,7 @@ def base_plate_cases(lm, x):
             if not (key == "default" or sec_old == sec_k or (":" in key and mlab_old == sec_k)):
                 continue
             assigned.add(t)
-            if not _plate_params(spec):
+            if not _plate_params(spec) and not (include_stiffened and _stiffened_slab(spec)):
                 continue
             row = rows.get("base-e%d" % t)
             if not row:
@@ -2813,7 +2873,7 @@ class Evaluator:
             if dims == "none_fits":
                 self.conn_cache[key] = (None, None, {"fail": slot})
                 return self.conn_cache[key]
-            design[slot] = {"key": dims, "fck": cp[slot].get("fck", 30.0),
+            design[slot] = {"key": dims, "fck": plan["fck"] if plan else cp[slot].get("fck", 30.0),
                             "b_max": plan["b_max"] if plan else cp[slot].get("b_max")}
             if plan:
                 design[slot]["plan"] = plan["plan"]
@@ -2842,6 +2902,19 @@ class Evaluator:
                                                          floor=(fl.get(slot) or {}).get("plate"), why=w_),
                                          w_[0] if w_ else None)
                 pl, why_ = self.bp_cache[ck]
+                plan_ = None
+                if pl is None and self.spec.get("widen_base_plates"):
+                    # IS 800:2026 re-size (Dec 2026): no plate thickness passes under the declared plan (concrete
+                    # bearing under the 18.12.1 capacity moment of a fixed SFRS base): the plan grows, reported
+                    wk = ("widen",) + ck
+                    if wk not in self.bp_cache:
+                        self.bp_cache[wk] = widen_for_plate(lm.cfg, spec_b, entries,
+                                                            key_dims=kd if kd != "none_fits" else None, margin=mg_bp,
+                                                            floor=(fl.get(slot) or {}).get("plate"))
+                    if self.bp_cache[wk]:
+                        plan_, pl = self.bp_cache[wk]
+                        spec_b = dict(spec_b, **plan_)
+                        info.setdefault(slot, {})["plan_widened"] = plan_
                 if pl is None:
                     # nothing lighter verified locally: keep the plate of the run (the full run judges it)
                     pl = dict(cp[slot]["plate"])
@@ -2849,8 +2922,63 @@ class Evaluator:
                 d_ = design.setdefault(slot, {"key": cp[slot].get("key"), "fck": cp[slot].get("fck", 30.0),
                                               "b_max": cp[slot].get("b_max")})
                 d_["plate"] = pl
+                if plan_:
+                    d_["plan"] = dict(d_.get("plan") or {}, **plan_)
                 kg += self.counts.get(slot, 0) * float(spec_b["L_mm"]) * float(spec_b["B_mm"]) * pl["t"] * STEEL
                 info.setdefault(slot, {})["plate"] = pl
+        if self.spec.get("widen_base_plates"):
+            # IS 800:2026 re-size (Dec 2026): a stiffened fixed base keeps its plate, gussets and anchors; when its
+            # plate fails (concrete bearing under the 18.12.1 capacity moment of the candidate column) the width B
+            # grows in 20 mm steps (up to BASE_WIDEN_MAX_MM x 2), reported as a re-detail
+            conn_ = lm.cfg.get("connections") or {}
+            bkeys = dict(base_slots(conn_))
+            cases_ = None
+            for slot, bkey in sorted(bkeys.items()):
+                spec_b = (conn_.get("column_base") or {}).get(bkey)
+                if not _stiffened_slab(spec_b) or slot in hold:
+                    continue
+                if cases_ is None:
+                    cases_ = base_plate_cases(lm, x, include_stiffened=True)
+                entries = cases_.get(slot)
+                if not entries:
+                    continue
+                a_ = spec_b.get("anchors") if isinstance(spec_b.get("anchors"), dict) else {}
+                pl0 = {"t": float(spec_b["t_plate_mm"]), "d": int(a_["d_mm"]) if a_.get("d_mm") else None}
+                kd = (design.get(slot) or {}).get("key") if slot in design else (cp.get(slot) or {}).get("key")
+                kd = kd if kd != "none_fits" else None
+                plan0 = (design.get(slot) or {}).get("plan") or {}
+                mg_bp = self.margin("conn:base_plate", self.margin("conn:base", 1.0))
+                ck = ("stiff", slot, tuple(e["sec"] for e in entries), tuple(kd) if kd else None, mg_bp,
+                      tuple(sorted(plan0.items())))
+                if ck not in self.bp_cache:
+                    sp0 = dict(spec_b, **plan0)
+                    res_ = None
+                    if not stiffened_base_ok(lm.cfg, sp0, entries, pl0, kd, mg_bp):
+                        # bearing already takes the engine's concrete grade rule (up to M50); the width grows next
+                        res_ = "fails"
+                        B0 = float(sp0["B_mm"])
+                        k = 1
+                        while k * BASE_WIDEN_STEP_MM <= 2 * BASE_WIDEN_MAX_MM + 1e-9:
+                            Bk = B0 + k * BASE_WIDEN_STEP_MM
+                            if stiffened_base_ok(lm.cfg, dict(sp0, B_mm=Bk), entries, pl0, kd, mg_bp):
+                                res_ = {"B_mm": Bk}
+                                break
+                            k += 1
+                    self.bp_cache[ck] = res_
+                res_ = self.bp_cache[ck]
+                if res_ == "fails":
+                    self.conn_cache[key] = (None, None, {"fail": slot, "reason": "stiffened base %s: no width up to "
+                                                         "+%g mm passes" % (bkey, 2 * BASE_WIDEN_MAX_MM)})
+                    return self.conn_cache[key]
+                if res_:
+                    d_ = design.setdefault(slot, {"key": cp.get(slot, {}).get("key"),
+                                                  "fck": cp.get(slot, {}).get("fck", 30.0),
+                                                  "b_max": cp.get(slot, {}).get("b_max")})
+                    d_["plan"] = dict(d_.get("plan") or {}, **res_)
+                    if res_.get("B_mm"):
+                        B_old = float(plan0.get("B_mm") or spec_b["B_mm"])
+                        kg += self.counts.get(slot, 0) * float(spec_b["L_mm"]) * (res_["B_mm"] - B_old) * pl0["t"] * STEEL
+                    info.setdefault(slot, {})["plan_widened"] = d_["plan"]
         self.conn_cache[key] = (design, kg, info)
         return self.conn_cache[key]
 
