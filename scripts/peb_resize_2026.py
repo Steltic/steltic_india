@@ -55,6 +55,7 @@ CONNECTION_STRENGTH_RATIO = 1.0
 # on the NDF route) likewise -- each listed with its demand and capacity, none of them sized here
 REDETAIL_WAIVERS = (r"^connection 'conn-[a-z_]+-(CHS|SHS|RHS|WPB|NPB|ISA|ISMB)[^']*' / ",
                     r"^connection '[^']*' / beam-end shear connection",
+                    r"^connection '[^']*' / beam-end bolts ",
                     r"^connection '[^']*' / IS 800(:20\d\d)? (10|17) / (7|14)\.4 / (12|18): ")
 
 
@@ -98,6 +99,7 @@ def plastic_brace(gold_brace, grade="E250 B0"):
 def run(job, route, a):
     base_job = EX1 if job == EX5 else job
     spec, spec_src, _notes = LS.job_spec(base_job, a.jobs_root)
+    spec["widen_base_plates"] = True        # an 18.12.2 key that needs a wider plate: widened, reported as re-detail
     work = os.path.join(a.work, job)
     os.makedirs(work, exist_ok=True)
     geom = dict(NDF_GEOMETRY[job], connection_strength_ratio=CONNECTION_STRENGTH_RATIO)
@@ -161,12 +163,22 @@ def run(job, route, a):
                    declarations=[w for w in waived if any(re.search(p, w) for p in A.DECLARATION_WAIVERS)],
                    edition_notes=[w for w in waived if any(re.search(p, w) for p in A.EDITION_2026_WAIVERS)],
                    anchors_raised=rj.get("anchors_raised"), strut_support_stiffeners=rj.get("strut_support_stiffeners"),
-                   cfg_values=(rj.get("cfg_values") or {}))
+                   cfg_values=(rj.get("cfg_values") or {}),
+                   bases_widened=bases_widened(os.path.join(work, route, "best", "variant.json")))
     else:
         last = (res.get("history") or [{}])[-1]
         row.update(passed=False, error="no passing design within %d full runs" % a.max_runs,
                    last_blocking=(last.get("blocking") or [])[:20], n_blocking=last.get("n_blocking"))
     return row
+
+
+def bases_widened(variant_json):
+    """{base slot: {side: mm}} of the base plates the sizer widened for an 18.12.2 shear key (re-detail), from the
+    connection design of the best run (variant.json, applied by peb_autosize.patch_connections in the run)."""
+    if not os.path.exists(variant_json):
+        return {}
+    conn = json.load(open(variant_json)).get("connections") or {}
+    return {k: v["plan"] for k, v in conn.items() if isinstance(v, dict) and v.get("plan")}
 
 
 def markdown(summary):

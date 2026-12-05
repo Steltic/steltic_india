@@ -92,3 +92,26 @@ def test_secondary_strut_passes_support_stiffeners_to_the_2026_check():
     stiff = DP.secondary_strut_checks(cfg, dict(s_, support_stiffeners=True))
     assert bare["DC"] is None                                   # 15.4.2.2(a): stiffeners not declared
     assert isinstance(stiff["DC"], float)
+
+
+def test_base_widened_for_an_18_12_2_key():
+    base = {"B_mm": 260.0, "L_mm": 400.0, "t_plate_mm": 20.0, "fck_MPa": 30.0}
+    cfg = {"connections": {"column_base": {"gable": base}}}
+    need = 1.0e6                                     # 1000 kN: no key under a 260 mm side (b <= 250)
+    assert A.size_key(need, 30.0, b_max=260.0)[0] == "none_fits"
+    w = A.widen_for_key(cfg, "gable", need, 30.0, 1.0)
+    assert w and set(w["plan"]) == {"B_mm"} and 260.0 < w["plan"]["B_mm"] <= 400.0
+    assert w["key"][0] <= w["b_max"] == w["plan"]["B_mm"]
+    assert A.shear_key(*w["key"], A.plate_fy(w["key"][1], "E250"), 30.0)["capacity_N"] >= need
+    assert A.widen_for_key(cfg, "gable", 1.0e8, 30.0, 1.0) is None          # nothing up to square
+    assert A.widen_for_key(cfg, "missing", need, 30.0, 1.0) is None
+
+
+def test_patch_connections_writes_the_widened_plan():
+    base = {"B_mm": 260.0, "L_mm": 400.0, "t_plate_mm": 20.0, "fck_MPa": 30.0,
+            "shear_key": {"size": "cruciform 2 x 250 x 56, 300 deep"}}
+    cfg = {"connections": {"column_base": {"gable": base}}}
+    slot = [s for s, k in A.base_slots(cfg["connections"]) if k == "gable"][0]
+    A.patch_connections(cfg, {slot: {"key": [300.0, 40.0, 300.0], "fck": 30.0, "plan": {"B_mm": 320.0}}}, {})
+    assert base["B_mm"] == 320.0 and base["peb_levers_plan_widened"] == {"B_mm": 320.0}
+    assert "300 x 40" in base["shear_key"]["size"]

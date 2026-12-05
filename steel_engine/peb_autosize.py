@@ -704,9 +704,37 @@ def patch_connections(cfg, design, sections):
                 spec["shear_key"] = shear_key(b, t, h, plate_fy(t, "E250"), par.get("fck", 30.0))
             elif "key" in par:
                 spec.pop("shear_key", None)
+            if par.get("plan"):
+                spec.update(par["plan"])
+                spec["peb_levers_plan_widened"] = dict(par["plan"])
             if par.get("plate"):
                 apply_plate(spec, par["plate"], cfg.get("plate_grade"))
     return cfg
+
+
+BASE_WIDEN_STEP_MM = 20.0
+
+
+def bkeys_of(cfg):
+    return dict(base_slots(cfg.get("connections") or {}))
+
+
+def widen_for_key(cfg, base_key, need, fck, margin, floor=None):
+    """IS 800:2026 re-size (Dec 2026): the smallest widening of a slab base's smaller plan side (20 mm steps, up to
+    square) under which a catalogue shear key carries need.  Returns {'plan': {'B_mm' | 'L_mm': v}, 'b_max', 'key',
+    'key_kg'} or None."""
+    spec = ((cfg.get("connections") or {}).get("column_base") or {}).get(base_key) if base_key else None
+    if not isinstance(spec, dict) or not spec.get("B_mm") or not spec.get("L_mm"):
+        return None
+    B, L = float(spec["B_mm"]), float(spec["L_mm"])
+    side, lo, hi = ("B_mm", B, L) if B <= L else ("L_mm", L, B)
+    v = lo
+    while v < hi - 1e-9:
+        v = min(v + BASE_WIDEN_STEP_MM, hi)
+        dims, kgk = size_key(need, fck, margin=margin, b_max=v, floor=floor)
+        if dims != "none_fits":
+            return {"plan": {side: v}, "b_max": v, "key": dims, "key_kg": kgk}
+    return None
 
 
 def apply_plate(spec, pl, plate_grade=None):
@@ -1082,6 +1110,7 @@ class LocalModel:
         self.pz = self._pz_rows()
         self.is18 = self._is18()
         self.class26 = self._class26_consts()
+        self._geo_excess = {}
         self.knees = self._knee_joints()
         self.knee_shear0 = self._knee_shear0()
         self.base_info = self._bases()
@@ -1120,33 +1149,58 @@ class LocalModel:
             self._mcf_fields = json.load(open(os.path.join(self.run_dir, "design", "member_combo_forces.json")))["fields"]
         return need
 
-    def _class26_of(self, c, p, fy):
+    def _class26_of(self, c, p, fy, need=None, lab=None, grade=None):
         """The least favourable IS 800:2026 Table 2 class of section p over the earthquake records of constituent c,
         each member end with its concurrent N, Mz and My (india_is800_s12._seismic_class_2026, the full run's rule);
-        None with no earthquake record."""
+        None with no earthquake record.  With lab (and grade): each element is classed in its own section of lab (the
+        section at the element's mid-length, as the full run models a tapered member), with its own records only --
+        a tapered column's deep knee section is never judged with the base's axial-only record."""
         import india_is800_2026 as R26
+        import peb_build as PB
+        import sections as S
+        sec_p = {}
+
+        def props_of(t):
+            if lab is None:
+                return p, fy
+            pe = (self.dump.get(t) or self.dump.get(str(t)) or {}).get("peb") or {}
+            f0, f1 = pe.get("f") or (0.0, 1.0)
+            s_ = PB.section_at(lab, 0.5 * (f0 + f1))
+            if s_ not in sec_p:
+                PB.ensure(s_)
+                sec_p[s_] = (S.props(s_), fy_of(s_, grade))
+            return sec_p[s_]
         order = {"plastic": 1, "compact": 2, "semi-compact": 3, "slender": 4}
         F = self._mcf_fields
         ix = {k: F.index(k) for k in ("N", "Mmaj_i", "Mmaj_j", "Mmin_i", "Mmin_j") if k in F}
         eq = self._eq_labels()
         seen, worst = set(), None
+        lim_ix = None if need is None else (0 if need == "plastic" else 1)
+        self._last_excess = 0.0
         for mid in self.mem_of_const.get(c) or []:
             for t in self.el_of_mem[mid]:
-                for lab, r in (self.envt.get(t, {}).get("records") or {}).items():
-                    if lab not in eq:
+                p, fy = props_of(t)
+                for lab_c, r in (self.envt.get(t, {}).get("records") or {}).items():
+                    if lab_c not in eq:
                         continue
                     P = -float(r[ix["N"]])
                     for e in ("i", "j"):
                         mz = float(r[ix["Mmaj_" + e]]) if "Mmaj_" + e in ix else None
                         my = float(r[ix["Mmin_" + e]]) if "Mmin_" + e in ix else 0.0
-                        key = (round(P, -2), round(mz or 0.0, -4), round(my, -4))
+                        key = (id(p), round(P, -2), round(mz or 0.0, -4), round(my, -4))
                         if key in seen:
                             continue
                         seen.add(key)
-                        cls = R26.section_class(p, fy, loading="bending", axial_only=False, P_N=P, Mz_Nmm=mz,
-                                                My_Nmm=my).get("section_class")
+                        r26 = R26.section_class(p, fy, loading="bending", axial_only=False, P_N=P, Mz_Nmm=mz,
+                                                My_Nmm=my)
+                        cls = r26.get("section_class")
                         if order.get(cls, 0) > order.get(worst, 0):
                             worst = cls
+                        if lim_ix is not None:
+                            # the distance to the class required: sum over the plate elements of ratio / limit - 1
+                            ex = sum(max(0.0, float(el["ratio"]) / float(el["limits"][lim_ix]) - 1.0)
+                                     for el in r26.get("elements") or [] if el.get("ratio") and el.get("limits"))
+                            self._last_excess = max(self._last_excess, ex)
         return worst
 
     def _is18(self):
@@ -1429,7 +1483,15 @@ class LocalModel:
                 sb = PB.section_at(lab, f_)
                 PB.ensure(sb)
                 pb_ = S.props(sb)
-                if float(pb_["d"]) > L_ - 30.0 + 1e-9 or float(pb_["bf"]) > B_ - 30.0 + 1e-9:
+                # IS 800:2026 re-size (Dec 2026): a column no larger than the run's own design is accepted -- the
+                # declared (as-built) column already sits on that plate (the IN_Ex1 WI400 gable column on 400 x 260)
+                d0 = bf0 = 0.0
+                if self.x0.get(c):
+                    s0 = PB.section_at(self.x0[c], f_)
+                    PB.ensure(s0)
+                    d0, bf0 = float(S.props(s0)["d"]), float(S.props(s0)["bf"])
+                if (float(pb_["d"]) > max(L_ - 30.0, d0) + 1e-9 or
+                        float(pb_["bf"]) > max(B_ - 30.0, bf0) + 1e-9):
                     out = (False, "column %.0f x %.0f does not fit its %.0f x %.0f base plate" % (
                         pb_["d"], pb_["bf"], L_, B_))
             if out[0] and self.is18 and self.spec["members"][c].get("sfrs", True):
@@ -1456,18 +1518,32 @@ class LocalModel:
                     if sc is not None and sc not in ("plastic", "compact"):
                         out = (False, "IS 800 12.11.3.1 %s not compact" % s_)
                         break
-            if out[0] and c in self.class26:
+            if c in self.class26:
                 # IS 800:2026 re-size (Dec 2026): 18.10.3 (OMF members plastic or compact), 18.11.3.1 / 18.8.4.1
-                # (SMF members, SCBF columns plastic), as the full run classes them (_class26_of)
+                # (SMF members, SCBF columns plastic), as the full run classes them (_class26_of). The class distance
+                # is also kept for a candidate a plate rule above already refuses (the gold's 6 mm web at d/tw 170
+                # > 200 eps), so a thicker web that clears the rule and comes closer to compact scores as progress
+                rule_excess = 0.0
+                if out[1] == "slender flange (b/tf > 13.6 eps)":
+                    rule_excess = (bf / 2.0) / tf / (13.6 * _eps(fyf)) - 1.0
+                elif out[1] == "IS 800 8.6.1.1(a) d/tw > 200 eps":
+                    rule_excess = max((D - 2 * tf) / tw for D in Ds) / (200.0 * _eps(fyw)) - 1.0
                 grade = self.cfg.get("steel_grade") or "E350"
                 need = ("plastic",) if self.class26[c] == "plastic" else ("plastic", "compact")
-                for s_ in [PB.section_at(lab, f) for f in ((0.0, 1.0) if k == "tapered" else (0.0,))]:
-                    PB.ensure(s_)
-                    sc = self._class26_of(c, S.props(s_), fy_of(s_, grade))
-                    if sc is not None and sc not in need:
-                        out = (False, "IS 800:2026 Section 18 class: %s is %s (%s required)"
-                               % (s_, sc, " or ".join(need)))
-                        break
+                sc = self._class26_of(c, None, None, need=need[-1], lab=lab, grade=grade)
+                excess = self._last_excess
+                bad = (lab, sc) if sc is not None and sc not in need else None
+                if bad and out[0]:
+                    out = (False, "IS 800:2026 Section 18 class: %s is %s (%s required)"
+                           % (bad[0], bad[1], " or ".join(need)))
+                if not out[0]:
+                    # the distance to the class required (plate ratios over the limits), so the repair of an
+                    # infeasible start sees partial progress (a web notch thicker), below one group's violation.
+                    # A rule the plate ratios do not measure (tf < tw, minimum web, fabrication range, base fit)
+                    # takes the full half-group penalty: a web thickened past its flange is no progress
+                    ratio_rule = out[1].startswith(("IS 800:2026 Section 18 class", "slender flange", "IS 800 8.6.1.1"))
+                    self._geo_excess[key] = (min(excess + max(rule_excess, 0.0), 0.49 * GEOMETRY_VIOLATION)
+                                             if ratio_rule else 0.5 * GEOMETRY_VIOLATION)
         self._t2_cache[key] = out
         return out
 
@@ -2725,12 +2801,26 @@ class Evaluator:
             if fk and shear_key(fk[0], fk[1], fk[2], plate_fy(fk[1], "E250"),
                                 cp[slot].get("fck", 30.0))["capacity_N"] * self.margin("conn:base") >= need:
                 dims, kgk = list(fk), 2 * fk[0] * fk[1] * (fk[2] + 50.0) * STEEL
+            plan = None
+            if dims == "none_fits" and self.spec.get("widen_base_plates"):
+                # IS 800:2026 re-size (Dec 2026): the key fits under the plate (b <= its smaller plan side); with no
+                # catalogue key there (the 18.12.2 1.2 Vd of a minor-axis SFRS base), widen the smaller side in
+                # steps up to square -- a re-detail of the base, reported
+                plan = widen_for_key(lm.cfg, bkeys_of(lm.cfg).get(slot), need, cp[slot].get("fck", 30.0),
+                                     self.margin("conn:base"), fk)
+                if plan:
+                    dims, kgk = plan["key"], plan["key_kg"]
             if dims == "none_fits":
                 self.conn_cache[key] = (None, None, {"fail": slot})
                 return self.conn_cache[key]
-            design[slot] = {"key": dims, "fck": cp[slot].get("fck", 30.0), "b_max": cp[slot].get("b_max")}
+            design[slot] = {"key": dims, "fck": cp[slot].get("fck", 30.0),
+                            "b_max": plan["b_max"] if plan else cp[slot].get("b_max")}
+            if plan:
+                design[slot]["plan"] = plan["plan"]
             kg += self.counts.get(slot, 0) * (kgk or 0.0)
             info[slot] = {"need_kN": round(need / 1e3, 1), "key": dims}
+            if plan:
+                info[slot]["plan_widened"] = plan["plan"]
         if self.spec.get("size_base_plates", True):
             # third wave: base plate thickness and anchor diameter for the candidate columns (and the key above)
             conn_ = lm.cfg.get("connections") or {}
@@ -2739,10 +2829,12 @@ class Evaluator:
                 if not (cp.get(slot) or {}).get("plate") or slot in hold:
                     continue
                 spec_b = (conn_.get("column_base") or {}).get(bkeys.get(slot))
+                if (design.get(slot) or {}).get("plan"):
+                    spec_b = dict(spec_b, **design[slot]["plan"])
                 kd = (design.get(slot) or {}).get("key") if slot in design else (cp.get(slot) or {}).get("key")
                 mg_bp = self.margin("conn:base_plate", self.margin("conn:base", 1.0))
                 ck = (slot, tuple(e["sec"] for e in entries), tuple(kd) if isinstance(kd, (list, tuple)) else kd,
-                      mg_bp)
+                      mg_bp, tuple(sorted(((design.get(slot) or {}).get("plan") or {}).items())))
                 if ck not in self.bp_cache:       # the plate depends on the base sections and the key only
                     w_ = []
                     self.bp_cache[ck] = (size_base_plate(lm.cfg, spec_b, entries,
@@ -2784,7 +2876,8 @@ class Evaluator:
             # repair of an infeasible start (a gold that breaks a rule, e.g. a column deeper than its base plate or a
             # slender OMF web) can walk out of it -- the member checks are not evaluated until every group is valid
             out["why"] = "%s: %s" % geo_fail[0]
-            out["viol"] = GEOMETRY_VIOLATION * len(geo_fail)
+            out["viol"] = GEOMETRY_VIOLATION * len(geo_fail) + sum(lm._geo_excess.get((c, x[c]), 0.0)
+                                                                   for c, _w in geo_fail)
             out["mass"] = lm.member_mass(x) if hasattr(lm, "member_mass") else None
             self.cache[key] = out
             return out
@@ -2861,6 +2954,38 @@ class Evaluator:
         return out
 
 
+def compact_start(lm, x, log_fn=log, t_max=32.0):
+    """IS 800:2026 re-size (Dec 2026): a start that meets the Section 18 class screen. For each welded / tapered
+    constant of a class row (LocalModel.class26) that fails the geometry rules, the lightest (tw, tf) raise at the
+    same depths and flange width that passes them; the descent then runs from there. Coordinate repair from the gold
+    cannot do this: the web must be thicker than the flange allows until tf rises with it, and the per-kg repair
+    walks into oversize plates (and an 18.10.4.1 knee moment no catalogue joint carries)."""
+    x = dict(x)
+    for c in sorted(getattr(lm, "class26", {}) or {}):
+        lab = x.get(c)
+        if not lab or lm.geometry_ok(c, lab)[0]:
+            continue
+        k, d = parse(lab)
+        if k not in DIMS:
+            continue
+        tf0, tw0 = float(dim(lab, "tf")), float(dim(lab, "tw"))
+        best = None
+        for tw in [t for t in PLATES_MM if tw0 - 1e-9 <= t <= t_max]:
+            for tf in [t for t in PLATES_MM if max(tf0, tw) - 1e-9 <= t <= t_max]:
+                cand = with_dim(with_dim(lab, "tw", tw), "tf", tf)
+                if best is not None and mass_kg_m(cand) >= best[0]:
+                    continue
+                if lm.geometry_ok(c, cand)[0]:
+                    best = (mass_kg_m(cand), cand)
+        if best:
+            log_fn("    compact start: %s %s -> %s (%.1f -> %.1f kg/m)" % (c, lab, best[1], mass_kg_m(lab), best[0]))
+            x[c] = best[1]
+        else:
+            log_fn("    compact start: %s %s -- no tw / tf up to %g mm passes (%s)"
+                   % (c, lab, t_max, lm.geometry_ok(c, lab)[1]))
+    return x
+
+
 def local_optimize(ev, x0, groups, spec, *, max_passes=8, log_fn=log, time_cap_s=900.0):
     """Deterministic coordinate descent on the tied dimension groups with the local evaluator: first a repair of an
     infeasible start (the move that cuts the violation most per kg), then lighter moves of 1, 2, 4 or 8 notches per
@@ -2873,8 +2998,7 @@ def local_optimize(ev, x0, groups, spec, *, max_passes=8, log_fn=log, time_cap_s
         it += 1
         best = None
         for g in groups:
-            # heavier moves repair a member check; lighter ones a geometry rule (a column deeper than its base plate)
-            for n in ((1, 2, 4, -1, -2, -4) if (e.get("viol") or 0.0) >= GEOMETRY_VIOLATION else (1, 2, 4)):
+            for n in (1, 2, 4):
                 x2 = step_group(x, g, n, spec)
                 if not x2:
                     continue
@@ -3216,6 +3340,8 @@ def autosize(job_dir, spec, rules, work_dir, *, name, cfs_root=None, extra_overr
             conn_prev = (json.load(open(os.path.join(run_dir, "result.json"))).get("connection_design") or {})
             ev = Evaluator(lm, spec, conn_prev, margins, x_gold)
             x_from = best["x"] if best else x_last
+            if lm.class26 and not best:
+                x_from = compact_start(lm, x_from, log_fn=log_fn)
             tl = time.time()
             x_new, e = local_optimize(ev, x_from, groups, spec, log_fn=log_fn)
             log_fn("    local sizing: %d evaluations in %.0f s; %s; predicted mass %.0f kg (members %.0f + joints %.0f)%s"
