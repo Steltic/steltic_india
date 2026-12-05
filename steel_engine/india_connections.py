@@ -1865,8 +1865,8 @@ def column_splice_checks(*, sfrs, Af_mm2, fy_MPa, P_N, M_Nmm, Zx_mm3, A_mm2, d_m
         cl = "IS 800:2007 12.5.2.2"
         cite = "each flange splice >= 1.2 fy Af (Fig. 20, smaller column)"
     else:
-        cl = "IS 800:2007 10 (member forces)" + (" / 7.3.4.1" if bearing else "")
-        cite = "flange force %s + Mz/d + 3 My/bf per combination (concurrent)" % ("P Af/A" if (web_spliced or bearing) else "P/2")
+        cl = "IS 800:2007 10" + (" / 7.3.4.1" if bearing else "")
+        cite = "member forces: flange force %s + Mz/d + 3 My/bf per combination (concurrent)" % ("P Af/A" if (web_spliced or bearing) else "P/2")
     Mp = None
     sys18 = str(a18.get("system") or "")
     if use18:
