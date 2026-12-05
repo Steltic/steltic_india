@@ -122,13 +122,16 @@ def test_patch_connections_writes_the_widened_plan():
     assert "300 x 40" in base["shear_key"]["size"]
 
 
-def test_base_clear_height_declared_on_fixed_bases_only():
+def test_base_clear_height_declared_on_sfrs_bases_only():
     fixed = {"fixed": True}
     pinned = {"fixed": False}
+    sfrs_pin = {"fixed": False}
     kept = {"fixed": True, "Hc_mm": 8000.0}
-    cfg = {"connections": {"column_base": {"a": fixed, "b": pinned, "c": kept}}}
-    assert A.declare_base_clear_height(cfg, 9900.0) == ["a"]
-    assert fixed["Hc_mm"] == 9900.0 and "Hc_mm" not in pinned and kept["Hc_mm"] == 8000.0
+    cfg = {"connections": {"column_base": {"a": fixed, "b": pinned, "c": kept, "lateral_col:W": sfrs_pin}}}
+    assert A.declare_base_clear_height(cfg, 9900.0) == {"a": 9900.0}
+    assert fixed["Hc_mm"] == 9900.0 and "Hc_mm" not in pinned and kept["Hc_mm"] == 8000.0 and "Hc_mm" not in sfrs_pin
+    assert A.declare_base_clear_height(cfg, {"fixed": 1.0, "lateral_pinned": 14900.0}) == {"lateral_col:W": 14900.0}
+    assert sfrs_pin["Hc_mm"] == 14900.0 and "Hc_mm" not in pinned
 
 
 def test_stiffened_plans_grow_length_and_width_smallest_area_first():

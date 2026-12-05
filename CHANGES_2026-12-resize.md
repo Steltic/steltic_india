@@ -28,7 +28,12 @@ Results are in `IS800-2026-R1/RESULTS-IS800-2026-resize-Ex1-Ex5.md`.
   - **Stiffened fixed bases.** The plate, gussets and anchors stay as declared. When bearing still fails at M50 under the 18.12.1 capacity moment of the candidate column, the plan grows (`stiffened_plans`): L and B each by up to 400 mm in 20 mm steps, smallest plate area first. The sizer's margin applies to the bearing rows only (`stiffened_base_ok`).
     - A wider plate alone can fail: on Ex4 the 70 mm plate's cantilever beyond the column flange fails plate thickness from about B 700. A longer plate adds lever arm to the bearing block. So both sides are searched together; on Ex4 the fixed bases go from 1100 × 500 to about 1300 × 600 at the sizer's margin.
   - **Sizer margin on bearing.** The engine's grade rule stops at the lowest grade where bearing passes, so bearing comes back at D/C close to 1. Against a sizer margin below 1, every base then failed locally. The sizer now passes its margin to the rule (`fck_bearing_target`), so the grade is raised until bearing is within the margin.
-- **Base clear height** (`declare_base_clear_height`, rule `_base_hc_mm`). On the 2026 path the IS 18168 9.3 base shear (2.2 Ry Mpc / Hc) needs a declared Hc for a fixed base under a subdivided column. The SMRF golds Ex2 and Ex4 declare none, so every candidate failed "Declare the column base clear height Hc_mm". The driver declares the eave height less the knee rafter depth on the ductile route: Ex2 12 400 mm (13 000 − 600), Ex4 9 900 mm (10 500 − 600). It is reported as a declaration for the owner to confirm.
+- **Base clear height** (`declare_base_clear_height`, rule `_base_hc_mm`). On the 2026 path the IS 18168 base shear needs a declared Hc for an SFRS base under a subdivided column: 9.3 for a fixed base (2.2 Ry Mpc / Hc) and 9.4 for a pinned one (1.1 Ry Mpc / Hc). The SMRF golds Ex2 and Ex4 declare none, so every candidate failed "Declare the column base clear height Hc_mm". On the ductile route the driver declares the column height less the rafter depth above it:
+  - Ex4 fixed bases: 9 900 mm (eave 10 500 − knee 600).
+  - Ex2 fixed bases: 12 400 mm (eave 13 000 − knee 600).
+  - Ex2 SCBF ridge-line columns on pinned bases: 14 900 mm (apex 15 400 − RAF_S 500).
+
+  These are reported as declarations for the owner to confirm.
 - **Waivers.** The pass criterion is still `design_status` with no blocking reason. Three kinds of reason are waived and reported separately:
   - Edition notes: the open fourth-revision review row, and the 14.1.2.1 print note.
   - Declarations the sizer cannot make: capacity-design rows that were not evaluated, and connection rows that were not evaluated.

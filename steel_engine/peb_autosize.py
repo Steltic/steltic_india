@@ -124,14 +124,20 @@ def raise_anchor_minimum(cfg, n_min=ANCHOR_MIN_2026):
 
 
 def declare_base_clear_height(cfg, hc_mm):
-    """IS 800:2026 re-size (Dec 2026, rule "_base_hc_mm"): the physical clear height Hc of the fixed column bases that
-    declare none (IS 18168 9.3 2.2 Ry Mpc / Hc; on the 2026 path a subdivided tapered column cannot take a mesh
-    interval for it).  Returns the base keys declared."""
-    out = []
+    """IS 800:2026 re-size (Dec 2026, rule "_base_hc_mm"): the physical clear height Hc of the SFRS column bases that
+    declare none (IS 18168 9.3 fixed: 2.2 Ry Mpc / Hc; 9.4 pinned: 1.1 Ry Mpc / Hc; on the 2026 path a subdivided
+    column cannot take a mesh interval for it).  hc_mm: a number for the fixed bases, or {'fixed': Hc,
+    'lateral_pinned': Hc} (lateral_pinned: a pinned base keyed 'lateral_col:<section>').  Returns the base keys
+    declared, with their Hc."""
+    hc = hc_mm if isinstance(hc_mm, dict) else {"fixed": hc_mm}
+    out = {}
     for k, b in ((cfg.get("connections") or {}).get("column_base") or {}).items():
-        if isinstance(b, dict) and b.get("fixed") and b.get("Hc_mm") is None:
-            b["Hc_mm"] = float(hc_mm)
-            out.append(k)
+        if not isinstance(b, dict) or b.get("Hc_mm") is not None:
+            continue
+        kind = "fixed" if b.get("fixed") else ("lateral_pinned" if str(k).startswith("lateral_col:") else None)
+        if kind and hc.get(kind):
+            b["Hc_mm"] = float(hc[kind])
+            out[k] = b["Hc_mm"]
     return out
 
 

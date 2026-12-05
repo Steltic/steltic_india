@@ -96,10 +96,12 @@ def plastic_brace(gold_brace, grade="E250 B0"):
     return best[1] if best else gold_brace
 
 
-# The physical clear height of the fixed SMRF column bases (IS 18168 9.3 shear 2.2 Ry Mpc / Hc), which the 2026 path
-# needs declared for a subdivided tapered column: eave height less the knee rafter depth (IN_Ex4: 10 500 - 600; IN_Ex2: 13 000 - 600)
-BASE_HC_MM = {"IN_Ex4_PEB_warehouse_SMRF_Zone4_NCR": 9900.0,          # 10 500 - 600
-              "IN_Ex2_PEB_GradeA_warehouse_multispan_Bhiwandi": 12400.0}  # 13 000 - 600
+# The physical clear height of the SFRS column bases (IS 18168 9.3 fixed: 2.2 Ry Mpc / Hc; 9.4 pinned: 1.1 Ry Mpc / Hc),
+# which the 2026 path needs declared for a subdivided column: the column height less the rafter depth above it
+# (IN_Ex4 fixed: eave 10 500 - knee 600; IN_Ex2 fixed: eave 13 000 - knee 600; IN_Ex2 SCBF ridge-line columns on pinned
+# bases: apex 15 400 - RAF_S 500)
+BASE_HC_MM = {"IN_Ex4_PEB_warehouse_SMRF_Zone4_NCR": {"fixed": 9900.0},
+              "IN_Ex2_PEB_GradeA_warehouse_multispan_Bhiwandi": {"fixed": 12400.0, "lateral_pinned": 14900.0}}
 
 
 def run(job, route, a):
@@ -126,7 +128,7 @@ def run(job, route, a):
             note += "; SCBF braces %s -> %s (18.8.2.5 plastic)" % (gold_brace, brace)
     if route == "ductile" and job in BASE_HC_MM:
         rules = dict(rules, _base_hc_mm=BASE_HC_MM[job])
-        note += "; fixed bases declare Hc = %.0f mm (IS 18168 9.3)" % BASE_HC_MM[job]
+        note += "; SFRS bases declare Hc %s mm (IS 18168 9.3 / 9.4)" % json.dumps(BASE_HC_MM[job])
     waivers = tuple(waivers) + REDETAIL_WAIVERS
     t0 = time.time()
     # catalogue members (braces, struts, CHS gravity columns): re-selected from a full run of the gold on this route,
