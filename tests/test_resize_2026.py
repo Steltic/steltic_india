@@ -129,3 +129,12 @@ def test_base_clear_height_declared_on_fixed_bases_only():
     cfg = {"connections": {"column_base": {"a": fixed, "b": pinned, "c": kept}}}
     assert A.declare_base_clear_height(cfg, 9900.0) == ["a"]
     assert fixed["Hc_mm"] == 9900.0 and "Hc_mm" not in pinned and kept["Hc_mm"] == 8000.0
+
+
+def test_stiffened_plans_grow_length_and_width_smallest_area_first():
+    plans = A.stiffened_plans({"B_mm": 500.0, "L_mm": 1100.0})
+    assert len(plans) == 21 * 21 - 1
+    area = [p.get("L_mm", 1100.0) * p.get("B_mm", 500.0) for p in plans]
+    assert area == sorted(area)
+    assert plans[0] == {"L_mm": 1120.0}                       # +20 on L adds less area than +20 on B
+    assert {"L_mm": 1300.0, "B_mm": 600.0} in plans and {"L_mm": 1500.0, "B_mm": 900.0} == plans[-1]

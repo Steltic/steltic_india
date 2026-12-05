@@ -1408,20 +1408,29 @@ FCK_MAX_DEFAULT_MPA = 50.0
 _BEARING_ROWS = ("bearing", "y:bearing", "bearing_biaxial")
 
 
-def _bearing_fails(r):
-    return any((r.get("checks") or {}).get(k, {}).get("ok") is False for k in _BEARING_ROWS)
+def _bearing_fails(r, target=None):
+    """A bearing row fails, or (target) its D/C exceeds target."""
+    for k in _BEARING_ROWS:
+        c = (r.get("checks") or {}).get(k) or {}
+        if c.get("ok") is False:
+            return True
+        if target is not None and c.get("dc") is not None and float(c["dc"]) > float(target) + 1e-9:
+            return True
+    return False
 
 
-def base_plate_design_biaxial(*, fck_upgrade=True, fck_max_MPa=None, **kw):
+def base_plate_design_biaxial(*, fck_upgrade=True, fck_max_MPa=None, fck_bearing_target=None, **kw):
     """Column base under concurrent P, Mz and My (_base_plate_design_biaxial_at, below), with the concrete grade rule:
     when a plate bearing row (14.4.1 / 7.4.1) fails at the declared fck_MPa, the base is checked again at the next
     IS 456 grades up to fck_max_MPa (default M50) and the lowest grade at which every bearing row passes is taken --
     the foundation / pedestal concrete (and a declared grout, which is raised with it) required for this base.  The
     result then carries fck_required_MPa and a 'concrete_grade' row (a stated design requirement, ok True; an EOR item
     for the foundation design).  With no grade up to the maximum, the declared result stands with the note.
-    fck_upgrade=False checks the declared grade only."""
+    fck_upgrade=False checks the declared grade only.  fck_bearing_target (a sizer's margin, below 1): the grade is
+    raised until every bearing row is at D/C <= the target instead of 1."""
     r = _base_plate_design_biaxial_at(**kw)
-    if not fck_upgrade or not _bearing_fails(r) or kw.get("fck_MPa") is None:
+    tgt = fck_bearing_target
+    if not fck_upgrade or not _bearing_fails(r, tgt) or kw.get("fck_MPa") is None:
         return r
     f0 = float(kw["fck_MPa"])
     fmax = float(fck_max_MPa or FCK_MAX_DEFAULT_MPA)
@@ -1430,7 +1439,7 @@ def base_plate_design_biaxial(*, fck_upgrade=True, fck_max_MPa=None, **kw):
         if kw.get("grout_fck_MPa") is not None:
             kw2["grout_fck_MPa"] = max(float(kw["grout_fck_MPa"]), f)
         r2 = _base_plate_design_biaxial_at(**kw2)
-        if not _bearing_fails(r2):
+        if not _bearing_fails(r2, tgt):
             r2["fck_required_MPa"] = f
             r2["fck_declared_MPa"] = f0
             r2["checks"]["concrete_grade"] = {

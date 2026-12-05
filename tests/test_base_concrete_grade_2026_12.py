@@ -44,3 +44,15 @@ def test_beyond_m50_the_base_still_fails():
 def test_grout_raised_with_the_concrete():
     r = C.base_plate_design_biaxial(P_N=1.4e6, grout_fck_MPa=20.0, **BASE)
     assert r["fck_required_MPa"] == 25.0 and "grout" in r["checks"]["concrete_grade"]["cite"]
+
+
+def test_bearing_target_raises_the_grade_to_a_margin():
+    # 7 MPa: M25 bears at D/C 7 / 7.5 = 0.93; a sizer margin of 0.85 needs M30 (D/C 0.78)
+    r = C.base_plate_design_biaxial(P_N=1.4e6, **BASE)
+    assert r["fck_required_MPa"] == 25.0
+    m = C.base_plate_design_biaxial(P_N=1.4e6, fck_bearing_target=0.85, **BASE)
+    assert m["fck_required_MPa"] == 30.0
+    assert all(c["dc"] <= 0.85 for c in _bearing(m).values() if c.get("dc") is not None)
+    # at a bearing already below the target, nothing is raised
+    low = C.base_plate_design_biaxial(P_N=300e3, fck_bearing_target=0.85, **BASE)
+    assert "fck_required_MPa" not in low

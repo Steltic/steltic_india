@@ -25,7 +25,9 @@ Results are in `IS800-2026-R1/RESULTS-IS800-2026-resize-Ex1-Ex5.md`.
 - **Base re-detail.** Bases that no longer work under the re-sized columns are re-detailed. The changes are written to the cfg (`peb_levers_plan_widened`) and listed in the results:
   - **Shear key** (`widen_for_key`). The 18.12.2 base shear (case shear or 1.2 Vd) of a minor-axis SFRS base can need more key than the declared plate allows (key b ≤ the smaller plan side). The concrete grade under the key rises first (IS 456, up to M50). Then the smaller side widens in 20 mm steps, up to square.
   - **Slab plates** (`widen_for_plate`). When no plate thickness and anchor diameter pass, both plan sides grow in 20 mm steps, up to 200 mm. Plate bearing already includes the engine's concrete grade rule, below.
-  - **Stiffened fixed bases.** The plate, gussets and anchors stay as declared. When bearing still fails at M50 under the 18.12.1 capacity moment of the candidate column, B widens in 20 mm steps, up to 400 mm (`stiffened_base_ok`: the sizer's margin applies to the bearing rows only).
+  - **Stiffened fixed bases.** The plate, gussets and anchors stay as declared. When bearing still fails at M50 under the 18.12.1 capacity moment of the candidate column, the plan grows (`stiffened_plans`): L and B each by up to 400 mm in 20 mm steps, smallest plate area first. The sizer's margin applies to the bearing rows only (`stiffened_base_ok`).
+    - A wider plate alone can fail: on Ex4 the 70 mm plate's cantilever beyond the column flange fails plate thickness from about B 700. A longer plate adds lever arm to the bearing block. So both sides are searched together; on Ex4 the fixed bases go from 1100 × 500 to about 1300 × 600 at the sizer's margin.
+  - **Sizer margin on bearing.** The engine's grade rule stops at the lowest grade where bearing passes, so bearing comes back at D/C close to 1. Against a sizer margin below 1, every base then failed locally. The sizer now passes its margin to the rule (`fck_bearing_target`), so the grade is raised until bearing is within the margin.
 - **Base clear height** (`declare_base_clear_height`, rule `_base_hc_mm`). On the 2026 path the IS 18168 9.3 base shear (2.2 Ry Mpc / Hc) needs a declared Hc for a fixed base under a subdivided column. The SMRF golds Ex2 and Ex4 declare none, so every candidate failed "Declare the column base clear height Hc_mm". The driver declares the eave height less the knee rafter depth on the ductile route: Ex2 12 400 mm (13 000 − 600), Ex4 9 900 mm (10 500 − 600). It is reported as a declaration for the owner to confirm.
 - **Waivers.** The pass criterion is still `design_status` with no blocking reason. Three kinds of reason are waived and reported separately:
   - Edition notes: the open fourth-revision review row, and the 14.1.2.1 print note.
@@ -38,6 +40,7 @@ Owner instruction (Dec 2026): the concrete bearing strength may be increased, an
 
 - When a plate bearing row (14.4.1, or 7.4.1 on the 2007 path) fails at the declared `fck_MPa`, the base is checked again at the next IS 456 grades, up to M50. The lowest grade at which every bearing row passes is taken.
 - The base row reports `fck_required_MPa` and `fck_declared_MPa`, with a `concrete_grade` row: a requirement on the foundation design. A declared grout is raised with the concrete.
+- `fck_bearing_target` (a function argument, used by the sizer): the grade is raised until bearing is at D/C ≤ the target instead of 1.
 - `base_concrete_upgrade: false` (cfg), or `fck_upgrade: false` on a base, checks the declared grade only. `base_fck_max_MPa` or `fck_max_MPa` sets a different maximum.
 - Tests: `tests/test_base_concrete_grade_2026_12.py`. Documented in `contract/IS800_2026.md`.
 
@@ -57,5 +60,5 @@ That reading sets the compact webs of the ductile route. Note 5 does not say whe
 
 ## Tests
 
-- `tests/test_resize_2026.py`: 11 tests.
-- `tests/test_base_concrete_grade_2026_12.py`: 4 tests.
+- `tests/test_resize_2026.py`: 12 tests.
+- `tests/test_base_concrete_grade_2026_12.py`: 5 tests.
