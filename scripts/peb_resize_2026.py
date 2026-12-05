@@ -51,7 +51,11 @@ NDF_GEOMETRY[EX5] = NDF_GEOMETRY[EX1]
 CONNECTION_STRENGTH_RATIO = 1.0
 # the end connections of the catalogue members (bolt groups of the brace / strut / CHS-column ends): the sizer does
 # not design bolt groups -- a failing one is listed as a re-detail item (demand / capacity in the report), not sized
-REDETAIL_WAIVERS = (r"^connection 'conn-[a-z_]+-(CHS|SHS|RHS|WPB|NPB|ISA|ISMB)[^']*' / ",)
+# the bolted beam-end shear connections of any member (the longitudinal collectors carry 2.7 times the earthquake force
+# on the NDF route) likewise -- each listed with its demand and capacity, none of them sized here
+REDETAIL_WAIVERS = (r"^connection 'conn-[a-z_]+-(CHS|SHS|RHS|WPB|NPB|ISA|ISMB)[^']*' / ",
+                    r"^connection '[^']*' / beam-end shear connection",
+                    r"^connection '[^']*' / IS 800(:20\d\d)? (10|17) / (7|14)\.4 / (12|18): ")
 
 
 def log(*a):

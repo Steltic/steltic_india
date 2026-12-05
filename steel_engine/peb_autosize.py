@@ -93,6 +93,7 @@ EDITION_2026_WAIVERS = (r"^Fourth-revision review is open",
 # reports them and does not size against them.  A member check that is not evaluated stays blocking.
 DECLARATION_WAIVERS = (r"^capacity_design\.checks\.\S+ not evaluated$",
                        r"^connection '[^']*' / [^:]*: \S+: not evaluated")
+GEOMETRY_VIOLATION = 100.0   # local evaluator: the violation of one group breaking a geometry / class rule
 ANCHOR_MIN_2026 = 6        # IS 800:2026 14.4.3: slab bases transferring earthquake forces, at least six anchors
 NDF_R = 1.5                # IS 800:2026 18.3.4
 
@@ -2777,12 +2778,16 @@ class Evaluator:
             out["why"] = why
             self.cache[key] = out
             return out
-        for c in sorted(x):
-            ok, why = lm.geometry_ok(c, x[c])
-            if not ok:
-                out["why"] = "%s: %s" % (c, why)
-                self.cache[key] = out
-                return out
+        geo_fail = [(c, why) for c in sorted(x) for ok, why in [lm.geometry_ok(c, x[c])] if not ok]
+        if geo_fail:
+            # IS 800:2026 re-size (Dec 2026): a numeric violation per group that breaks a geometry / class rule, so the
+            # repair of an infeasible start (a gold that breaks a rule, e.g. a column deeper than its base plate or a
+            # slender OMF web) can walk out of it -- the member checks are not evaluated until every group is valid
+            out["why"] = "%s: %s" % geo_fail[0]
+            out["viol"] = GEOMETRY_VIOLATION * len(geo_fail)
+            out["mass"] = lm.member_mass(x) if hasattr(lm, "member_mass") else None
+            self.cache[key] = out
+            return out
         viol = 0.0
         dcs = {}
         for c in sorted(x):
@@ -2868,7 +2873,8 @@ def local_optimize(ev, x0, groups, spec, *, max_passes=8, log_fn=log, time_cap_s
         it += 1
         best = None
         for g in groups:
-            for n in (1, 2, 4):
+            # heavier moves repair a member check; lighter ones a geometry rule (a column deeper than its base plate)
+            for n in ((1, 2, 4, -1, -2, -4) if (e.get("viol") or 0.0) >= GEOMETRY_VIOLATION else (1, 2, 4)):
                 x2 = step_group(x, g, n, spec)
                 if not x2:
                     continue
