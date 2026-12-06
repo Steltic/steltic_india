@@ -1529,8 +1529,9 @@ def _biaxial_contact_solution(P_N, Mz_Nmm, My_Nmm, B_mm, L_mm, anchor_pts, Ab_mm
         while step > 1e-8 and pot(t + step * d) > f0 + 1e-4 * step * float(r @ d):
             step *= 0.5
         t = t + step * d
-    else:
-        return None
+    # a residual stalled just above the 1e-9 target (round-off on the grid sums) is still accepted at 1e-6
+    r, _ = grad_hess(t)
+    res = min(res, float(np.max(np.abs(r))) / scale) if res is not None else None
     if res is None or res > 1e-6:
         return None
     corners = [t[0] + su * t[1] + sv * t[2] for su in (-1.0, 1.0) for sv in (-1.0, 1.0)]

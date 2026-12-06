@@ -84,3 +84,15 @@ def test_perimeter_ring_anchors_are_all_located():
     import openbim_physical as OP
     ring = OP._ring_anchor_points({"layout": "ring"}, a)
     assert len(ring) == 8 and len({(round(u), round(v)) for u, v in ring}) == 8
+
+
+def test_stalled_residual_is_accepted():
+    # Ex7 base-e7 (3b566d6): the Newton residual chatters near 5e-9 (grid points switching) for all iterations;
+    # the solution is accepted at the 1e-6 test instead of returning None
+    pts = [(-495, -395, 1), (-495, -131.7, 1), (-495, 131.6, 1), (-495, 395, 1), (495, -395, 1), (495, -131.7, 1),
+           (495, 131.6, 1), (495, 395, 1), (-165, -395, 1), (165, -395, 1), (-165, 395, 1), (165, 395, 1)]
+    a = C._biaxial_contact_solution(199793.3, 173716313.4, 371520000.0, 950.0, 1150.0, pts, 1120.0,
+                                    7.302967433402215)
+    b = C._biaxial_contact_solution(199793.3, 173716313.4, 371520000.0, 950.0, 1150.0, pts, 1120.0, 7.31)
+    assert a is not None and a["residual"] <= 1e-6
+    assert abs(a["fp_max_MPa"] / b["fp_max_MPa"] - 1) < 5e-3
