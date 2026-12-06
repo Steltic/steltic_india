@@ -127,6 +127,24 @@ def ring(center, ax, ay, radius, n=16):
                                mul(ay, radius * math.sin(2 * math.pi * k / n))))) for k in range(n)]
 
 
+
+def _ring_anchor_points(spec, a):
+    """A perimeter ring (hr_autosize ring layout: n anchors on each face, corners shared, 4n - 4 in total) as
+    (across, along f) points: faces at +-f_mm with n anchors from -f_y to +f_y and faces at +-f_y_mm with n anchors
+    from -f to +f.  None unless the layout is a ring whose point count matches n_total."""
+    n = int(a.get("n_per_row") or 0)
+    if a.get("f_y_mm") is None or a.get("f_mm") is None or n < 2:
+        return None
+    if spec.get("layout") != "ring" and "ring" not in str(a.get("note") or ""):
+        return None
+    f, fy = float(a["f_mm"]), float(a["f_y_mm"])
+    lin = lambda h: [-h + 2.0 * h * i / (n - 1) for i in range(n)]
+    pts = []
+    for q in [(u, s * f) for s in (-1, 1) for u in lin(fy)] + [(s * fy, v) for s in (-1, 1) for v in lin(f)]:
+        if not any(abs(q[0] - r[0]) < 1.0 and abs(q[1] - r[1]) < 1.0 for r in pts):
+            pts.append(q)
+    return pts if len(pts) == int(a.get("n_total") or len(pts)) else None
+
 class Builder:
     def __init__(self, job, title=None):
         self.job = Path(job)
@@ -1495,6 +1513,9 @@ class Builder:
                 [-(int(a["n_per_row"]) - 1) * p_ / 2.0 + i * p_ for i in range(int(a["n_per_row"]))]
             per_side = max(n_ // 2, 1)
             pts = [(xs[k % len(xs)], sgn * (f_ - (k // len(xs)) * p_)) for sgn in (-1, 1) for k in range(per_side)]
+            ring_ = _ring_anchor_points(spec, a)
+            if ring_:
+                pts = ring_
         pts = [(u, v) if wd == "Y" else (v, u) for u, v in pts]
         z = c[2] - t
         x0, y0 = c[0], c[1]
@@ -1613,6 +1634,13 @@ class Builder:
                         nfit += 1
                     continue
                 same = [o for o in others if prio(o) == mine and mine == 3 and n in self.ends[o]]
+                if mine == 3 and same and not self.peb:
+                    # rolled: the partner is the most nearly opposite member (the other rafter at a ridge, not a
+                    # ridge strut framing in); a member at an angle is left to pair_setbacks
+                    o = min(same, key=lambda x: (dot(u, self.run(x, n)), x))
+                    same = [o] if dot(u, self.run(o, n)) < -0.8 else []
+                    if not same:
+                        continue
                 if mine == 3 and same:
                     o = same[0]
                     v = self.run(o, n)
@@ -1629,12 +1657,80 @@ class Builder:
                 row["end_cutbacks_mm"] = cuts
                 if mine <= 2:
                     ncut += 1
+        npair = 0 if self.peb else self.pair_setbacks(prio)
         self.data["assumptions"].append(
             "Member ends: rafters stop at the far face of their end plates (knees, apex joints, splices, canopy roots); "
             "%d further end fits stop rafters and roof beams at the columns they frame into (%d of them at the column "
             "web, framing in between the flanges) and posts under the rafter; %d rafter ends at round columns and %d "
             "braces, struts and roof braces are cut back clear of the members they frame into. The gusset, cleat and "
             "fin plate set-out between them is the fabricator's." % (nfit, nweb, nround, ncut))
+        if npair:
+            self.data["assumptions"].append(
+                "Converging members: %d member ends that meet another member's end at a truss or bracing node (web "
+                "members, a top chord over a bottom chord at a heel) are set back clear of it on the gusset; the "
+                "gusset set-out is the fabricator's." % npair)
+
+    def pair_cut(self, mid, n, o):
+        """Setback (mm) of member mid's end at node n that clears the section box of member o (separating axes:
+        o's two section axes), with a 2 mm margin; None when no axis separates them (collinear)."""
+        u = self.run(mid, n)
+        _, Xm, Ym = self.frame_of(mid)
+        hym, hxm, _ = self.half_at(mid, n)
+        _, X, Y = self.frame_of(o)
+        hy, hx, _ = self.half_at(o, n)
+        best = None
+        for F, h in ((X, hx), (Y, hy)):
+            a = abs(dot(u, F))
+            if a > 0.05:
+                need = (h + hxm * abs(dot(Xm, F)) + hym * abs(dot(Ym, F)) + 2.0) / a
+                best = need if best is None else min(best, need)
+        return best
+
+    def pair_setbacks(self, prio):
+        """Rolled jobs: two members (beams or braces) that both end at a node and converge (a truss heel, web members
+        on a chord gusset, a ridge strut at the rafters' apex) would overlap near the work point.  One of each pair --
+        the lower priority, then the smaller section, then the one needing the shorter setback -- is set back clear
+        of the other (pair_cut); an end fit at that end is dropped
+        (the member lands on the gusset, not on the receiver's face).  Returns the number of ends set back."""
+        count = 0
+        for n, mids in self.node_members.items():
+            ending = sorted(m for m in mids if n in self.ends[m] and prio(m) <= 3 and (m, n) not in self.plated
+                            and (m, n) not in self.stops)
+            for i, m in enumerate(ending):
+                for o in ending[i + 1:]:
+                    um, uo = self.run(m, n), self.run(o, n)
+                    if dot(um, uo) < -0.8 or dot(um, uo) > 0.9999:
+                        continue                      # nearly collinear (a ridge: bisector fit), or coincident
+                    if any(y in f.get("receivers", ()) for x, y in ((m, o), (o, m))
+                           for f in self.rows[x].get("end_fits", []) if f["end"] == (0 if self.ends[x][0] == n else 1)):
+                        continue                      # already fitted to each other (an apex bisector)
+                    cands = []
+                    for a_, b_ in ((m, o), (o, m)):
+                        c = self.pair_cut(a_, n, b_)
+                        if c is not None:
+                            L = math.dist(self.rows[a_]["start"], self.rows[a_]["end"])
+                            cands.append((prio(a_), max(self.half_at(a_, n)[:2]), c, a_, min(c, 0.4 * L)))
+                    if not cands:
+                        continue
+                    # the lower priority, then the smaller section (a strut into a rafter), then the shorter setback
+                    _, _, need, x, cut = min(cands, key=lambda t: (t[0], round(t[1], 1), t[2], t[3]))
+                    k = 0 if self.ends[x][0] == n else 1
+                    row = self.rows[x]
+                    cur = list(row.get("end_cutbacks_mm") or [0.0, 0.0])
+                    fit = [f for f in row.get("end_fits", []) if f["end"] == k]
+                    have = cur[k]
+                    for f in fit:
+                        have = max(have, dot(sub(f["point_mm"], self.nodes[n]), self.run(x, n)))
+                    if have + 0.5 >= need:
+                        continue
+                    if fit:
+                        row["end_fits"] = [f for f in row["end_fits"] if f["end"] != k]
+                        if not row["end_fits"]:
+                            row.pop("end_fits")
+                    cur[k] = round(max(cut, have), 1)
+                    row["end_cutbacks_mm"] = cur
+                    count += 1
+        return count
 
     def clear_cut(self, mid, n, u, recv):
         """Cutback (mm) that keeps the end of member mid at node n (u: from n into mid) clear of the section boxes
@@ -1671,9 +1767,10 @@ class Builder:
         None otherwise."""
         if self.rows[o]["role"] != "column":
             return None
-        d = self.data["profiles"].get(self.rows[o]["profile"], {}).get("dimensions_mm", {})
-        if not d.get("tw") or not d.get("tf"):
-            return None
+        prof = self.data["profiles"].get(self.rows[o]["profile"], {})
+        d = prof.get("dimensions_mm", {})
+        if prof.get("family", "I") != "I" or not d.get("tw") or not d.get("tf"):
+            return None                         # a box / RHS column is closed: the beam stops at its wall face
         _, Xm, Ym = self.frame_of(mid)
         hym, hxm, _ = self.half_at(mid, n)
         if abs(dot(Ym, Yr)) * hym + abs(dot(Xm, Yr)) * hxm > hy - float(d["tf"]) - 1.0:
