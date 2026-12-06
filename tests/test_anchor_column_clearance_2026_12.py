@@ -66,3 +66,17 @@ def test_gate_row_in_base_plate_design():
         "n_per_row": 3}}, NPB330)
     good = C.base_plate_design(P_N=100e3, anchors=sp2["anchors"], **dict(base, L_mm=sp2["L_mm"]))
     assert good["checks"]["geometry_anchor_column_clearance"]["ok"] is True
+
+
+def test_extra_anchors_fill_the_outer_row_when_an_inner_row_would_meet_the_other_side():
+    # Ex2 PEB pinned base: 6 anchors, 2 a row at pitch 150, rows at +/-150 -- a stepped-in row would sit at v = 0 on
+    # both sides (coincident holes, invalid plate polygon in the handoff); the extra anchor goes mid-row instead
+    pts = C.anchor_points({"n_total": 6, "n_tension": 2, "d_mm": 20, "f_mm": 150.0, "pitch_mm": 150.0,
+                           "n_per_row": 2}, 550.0, 400.0)
+    assert sorted(pts) == sorted([(-75.0, -150.0), (0.0, -150.0), (75.0, -150.0),
+                                  (-75.0, 150.0), (0.0, 150.0), (75.0, 150.0)])
+    assert len(set(pts)) == len(pts)
+    # an inner row that stays clear of the other side's is kept (rows at +/-290 and +/-140)
+    pts = C.anchor_points({"n_total": 8, "n_tension": 3, "d_mm": 30, "f_mm": 290.0, "pitch_mm": 150.0,
+                           "n_per_row": 3}, 700.0, 750.0)
+    assert {abs(v) for _, v in pts} == {290.0, 140.0} and len(set(pts)) == 8
