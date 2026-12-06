@@ -442,7 +442,13 @@ def prepare_run_dir(job_dir, run_dir, cfg_text=None):
         src, dst = os.path.join(job_dir, f), os.path.join(run_dir, f)
         if os.path.isdir(src):
             if f == "rag" and not os.path.lexists(dst):
-                os.symlink(os.path.abspath(src), dst)
+                try:
+                    os.symlink(os.path.abspath(src), dst, target_is_directory=True)
+                except OSError as exc:
+                    # Windows without the symlink privilege (WinError 1314): copy, as peb_autosize does
+                    if getattr(exc, "winerror", None) != 1314:
+                        raise
+                    shutil.copytree(src, dst)
             continue
         if f in _SKIP_FILES:
             continue
