@@ -2718,6 +2718,16 @@ def _base_geo(cfg, spec, sec, pl, key_dims=None):
     geo.setdefault("col_d_mm", p["d"])
     geo.setdefault("col_bf_mm", p["bf"])
     geo.setdefault("col_tf_mm", p["tf"])
+    geo.setdefault("col_tw_mm", p.get("tw"))
+    geo.setdefault("col_shape", p.get("section_type"))
+    geo.setdefault("col_r_mm", p.get("R1") or 0.0)
+    # the anchors as the design lays them out (india_connection_design.base_entry): clear of the column steel
+    import india_connections as C
+    lay, _note = C.clear_anchor_layout({k: geo[k] for k in ("B_mm", "L_mm", "anchors") if k in geo},
+                                       {"shape": p.get("section_type"), "d": p["d"], "bf": p["bf"], "tf": p["tf"],
+                                        "tw": p.get("tw"), "r": p.get("R1") or 0.0})
+    if _note:
+        geo.update({k: lay[k] for k in ("B_mm", "L_mm", "anchors") if k in lay})
     return geo
 
 

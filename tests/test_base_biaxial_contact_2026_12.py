@@ -4,6 +4,7 @@ solution (rigid plate, linearly varying compression-only bearing, anchors elasti
 import math
 import os
 import sys
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "steel_engine"))
 
@@ -96,3 +97,41 @@ def test_stalled_residual_is_accepted():
     b = C._biaxial_contact_solution(199793.3, 173716313.4, 371520000.0, 950.0, 1150.0, pts, 1120.0, 7.31)
     assert a is not None and a["residual"] <= 1e-6
     assert abs(a["fp_max_MPa"] / b["fp_max_MPa"] - 1) < 5e-3
+
+
+# ------------------------------------------------------------------ Ex9 issue 9: per-side scaling of the plate rows
+EX9_LEANTO = dict(B_mm=450.0, L_mm=450.0, t_plate_mm=28.0, fy_plate_MPa=240.0, plate_grade="E250 B0", fck_MPa=30.0,
+                  col_d_mm=220.0, col_bf_mm=220.0, col_tf_mm=16.0, is800_edition="2026",
+                  anchors={"n_total": 6, "n_tension": 3, "d_mm": 36, "grade": "8.8", "f_mm": 165.0, "pitch_mm": 165.0,
+                           "edge_mm": 60.0, "n_per_row": 3, "f_y_mm": 165.0, "n_tension_y": 2, "Anb_mm2": 817.0})
+
+
+def test_ex9_leanto_floor_row_not_scaled_by_pressure():
+    # Mz = 0: the major-axis 7.4.3.1 row sits on its ts >= tf floor (16^2 / 28^2) at P/A ~ 0.01 MPa; only ts scales
+    r = C.base_plate_design_biaxial(P_N=1897.2, Mz_Nmm=0.0, My_Nmm=4.515e7, V_N=1.1085e6, **EX9_LEANTO)
+    p7 = r["checks"]["plate_thickness_7_4_3_1"]
+    assert p7["t_req_mm"] == pytest.approx(16.0) and p7["ts_mm"] < 2.0
+    rc = r["bearing_biaxial_solution"]["fp_max_MPa"] / r["bearing"]["fp_max_MPa"]
+    want = (max(p7["ts_mm"] * math.sqrt(rc), 16.0) / 28.0) ** 2
+    pb = r["checks"]["plate_thickness_biaxial"]
+    assert pb["dc"] < 1.0 and pb["ok"] is True                       # was 171 (the whole row x 523)
+    assert pb["dc"] >= want - 1e-9 and pb["dc"] >= r["checks"]["y:plate_thickness"]["dc"]
+
+
+def test_ex9_gusset_rows_scale_each_side_by_its_own_ratio():
+    sp = dict(B_mm=1200.0, L_mm=1250.0, t_plate_mm=150.0, fy_plate_MPa=210.0, plate_grade="E250 B0", fck_MPa=45.0,
+              col_d_mm=340.0, col_bf_mm=300.0, col_tf_mm=40.0, is800_edition="2026",
+              stiffeners={"layout": "cross", "n_per_side": 6, "n_per_side_y": 6, "t_mm": 63.0, "h_mm": 400.0,
+                          "fy_MPa": 230.0, "weld_column": {"type": "cjp"}, "weld_plate": {"type": "cjp"}},
+              anchors={"n_total": 8, "n_tension": 3, "d_mm": 48, "grade": "8.8", "f_mm": 535.0, "pitch_mm": 510.0,
+                       "edge_mm": 90.0, "n_per_row": 3, "Anb_mm2": 1473.0, "f_y_mm": 510.0, "n_tension_y": 3,
+                       "note": "perimeter ring"})
+    r = C.base_plate_design_biaxial(P_N=6981.9, Mz_Nmm=1.7408e9, My_Nmm=1.614e6, V_N=3.7367e6, **sp)
+    pb = r["checks"]["plate_thickness_biaxial"]
+    assert pb["dc"] < 2.0                                            # was 656 (y-row x tension ratio ~ 8e5)
+    # no row is scaled by the other side's ratio: the bound is at least every uniaxial row and finite
+    rows = [c["dc"] for k, c in r["checks"].items() if k.split(":")[-1].startswith(("plate_thickness", "gusset_"))
+            and k != "plate_thickness_biaxial" and not c.get("gate") and c.get("dc") is not None]
+    assert pb["dc"] >= max(rows) - 1e-9
+    # a geometric gate is never scaled
+    assert "gusset_outstand" not in pb["cite"]
