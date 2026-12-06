@@ -43,7 +43,14 @@ def test_unstiffened_results_identical_to_before(case):
     (P, Mz, My, V), dc, ok, key, val = case
     for extra in ({}, {"stiffeners": None}):
         r = C.base_plate_design_biaxial(P_N=P, Mz_Nmm=Mz, My_Nmm=My, V_N=V, **UNSTIFF_KW, **extra)
-        assert r["dc"] == pytest.approx(dc, rel=1e-12) and r["ok"] is ok
+        # 2026-12 anchor clearance gate: the fixture's 8 anchors at 3 a row put the 4th / 8th anchor of each side
+        # on a flange tip (india_connections.anchor_points), which the gate now flags; the golden is the strength
+        # verdict, so it is compared with that one detailing row left out
+        gate = r["checks"]["geometry_anchor_column_clearance"]
+        assert gate["ok"] is False and gate["limit"] == 0.0
+        oks = [c.get("ok") for k, c in r["checks"].items() if k != "geometry_anchor_column_clearance"]
+        assert r["ok"] is (None if ok is None else False)       # an open row still outranks the failed gate
+        assert r["dc"] == pytest.approx(dc, rel=1e-12) and (None if any(o is None for o in oks) else all(oks)) is ok
         assert r["checks"][key]["value"] == pytest.approx(val, rel=1e-12)
         assert not any(k.startswith(("gusset", "y:gusset")) for k in r["checks"]) and "stiffened" not in r
 

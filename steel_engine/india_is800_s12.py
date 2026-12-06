@@ -1267,6 +1267,8 @@ def base_checks(system, model_data, cfg):
                            [k for k in need if geo.get(k) is None]))
             continue
         geo.setdefault("col_d_mm", p["d"]); geo.setdefault("col_bf_mm", p["bf"]); geo.setdefault("col_tf_mm", p["tf"])
+        geo.setdefault("col_tw_mm", p.get("tw")); geo.setdefault("col_shape", p.get("section_type"))
+        geo.setdefault("col_r_mm", p.get("R1") or 0.0)
         segmented_parent = b.get("analysis_column_segment_of")
         Hc, height_basis = base_clear_height(geo.pop("Hc_mm", None), m.get("L_mm"),
                                              segmented_parent, fourth)
@@ -1388,6 +1390,14 @@ def base_checks(system, model_data, cfg):
                     r = C.base_plate_design_biaxial(P_N=P, Mz_Nmm=mz, My_Nmm=my, V_N=v, **g2)
                 for nm, val, cl_, ct_ in info:
                     r["checks"][nm] = {"value": val, "clause": cl_, "cite": ct_, "ok": True, "dc": None}
+                if b.get("anchor_layout_note"):
+                    # india_connection_design.base_entry laid the declared anchors out again clear of the column
+                    # (a boolean gate row with 'limit' so the calc package's connection table carries it)
+                    r["checks"]["anchor_layout"] = {"value": len((b.get("anchors") or {}).get("points_mm") or []),
+                                                    "limit": None, "ok": True, "gate": True, "dc": None,
+                                                    "points_mm": (b.get("anchors") or {}).get("points_mm"),
+                                                    "clause": "detailing (outside IS 800; EOR VERIFY)",
+                                                    "cite": b["anchor_layout_note"]}
                 r["combo"] = lc.get("combo") + ("" if ax is None else " [capacity/minimum about %s]" % ax)
                 per_case.append({"combo": r["combo"], "seismic": seismic, "axis": ax, "dc": r.get("dc"), "ok": r.get("ok"),
                                  "P_N": P, "Mz_Nmm": r["demands"].get("Mz_Nmm", mz), "My_Nmm": my,

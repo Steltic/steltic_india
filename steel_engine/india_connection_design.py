@@ -166,6 +166,21 @@ def beam_shear_connection_checks(cfg, beam_member, V_N, *, sfrs=False, V_shear_N
 
 
 # ------------------------------------------------------------------------------------------ column bases / splices
+def clear_base_anchors(sp, section, member=None):
+    """The base spec with its anchors clear of the column (india_connections.clear_anchor_layout, the column's
+    section at the base); (spec, note), note None when the declared layout already clears the column or the
+    section has no properties."""
+    import india_connections as C
+    try:
+        p = _props(section, member)
+    except Exception:
+        return sp, None
+    if not p.get("d") or not p.get("bf"):
+        return sp, None
+    return C.clear_anchor_layout(sp, {"shape": p.get("section_type"), "d": p["d"], "bf": p["bf"], "tf": p.get("tf"),
+                                      "tw": p.get("tw"), "r": p.get("R1") or 0.0})
+
+
 def base_entry(cfg, col_member, load_cases):
     """model_data 'bases' entry with the declared base geometry and the per-combination (P, M, V) of the column."""
     # keyed by 'lateral_col:<section>' / 'gravity_col:<section>' (role group) before the bare section (WP6: one rolled
@@ -173,11 +188,14 @@ def base_entry(cfg, col_member, load_cases):
     sp = spec_for(cfg, "column_base", col_member["section"], col_member.get("role_group") or "column")
     if not sp:
         return None
+    sp, layout_note = clear_base_anchors(sp, col_member["section"], col_member)
     b = {"id": "base-%s" % col_member["id"], "column_member_id": col_member["id"], "fixed": bool(sp.get("fixed", True)),
          "axis": sp.get("axis", "z"), "load_cases": load_cases}
     for k, v in sp.items():
         if k not in ("fixed", "axis"):
             b[k] = v
+    if layout_note:
+        b["anchor_layout_note"] = layout_note
     from is800_edition import design_edition
     if design_edition(cfg) == "2026":
         b["is800_edition"] = "2026"

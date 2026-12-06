@@ -171,7 +171,8 @@ class Builder:
         # a PEB job has stepped PEB members in its schedule; any other single-unit job is a rolled HR job
         self.peb = any((r.get("peb_member") or "").strip() for r in self.sched.values())
         self.cat = _catalogue()
-        if not self.peb and self.snap.get("custom_sections"):
+        if self.snap.get("custom_sections"):
+            # the job's own sections (welded / tapered PEB, rolled custom): the column base layout reads them
             _sections().register_custom_sections(self.snap)
 
     # ------------------------------------------------------------------ records
@@ -1012,7 +1013,10 @@ class Builder:
             joint = {"id": "BASE-%d" % n1, "type": "column base", "at": r4(c), "members": [mid],
                      "level": "EL-0", "unit": "Main"}
             if spec.get("L_mm") and spec.get("B_mm") and spec.get("t_plate_mm"):
-                self.base_parts(joint, spec, e.get("wd") or "Y", c, "/connections/column_base/%s" % key)
+                # the anchors as the design lays them out (india_connection_design.base_entry): clear of the column
+                import india_connection_design as _CD
+                spec, lay_note = _CD.clear_base_anchors(spec, e["sec"])
+                self.base_parts(joint, spec, e.get("wd") or "Y", c, "/connections/column_base/%s" % key, lay_note)
             else:
                 joint["detailing"] = "delegated"
             ck = self.conn_checks.get("conn-%s-%s" % (e.get("role") or "lateral_col", e["sec"]))
@@ -1498,7 +1502,7 @@ class Builder:
             txt += " Base stiffeners and gussets per the native record (not modelled)."
         return txt + " Anchor layout as design/anchor_bolt_plan.svg."
 
-    def base_parts(self, joint, spec, wd, c, ptr):
+    def base_parts(self, joint, spec, wd, c, ptr, lay_note=None):
         L, B, t = float(spec["L_mm"]), float(spec["B_mm"]), float(spec["t_plate_mm"])
         lx, ly = (B, L) if wd == "Y" else (L, B)
         a = spec.get("anchors") or {}
@@ -1506,7 +1510,12 @@ class Builder:
         dia = float(a.get("d_mm") or 24)
         pts = [(-p_ / 2, -f_), (p_ / 2, -f_), (-p_ / 2, f_), (p_ / 2, f_)] if n_ == 4 else \
             [(-p_ / 2 + k * p_ / max(n_ // 2 - 1, 1), s * f_) for s in (-1, 1) for k in range(max(n_ // 2, 1))]
-        if not self.peb and (a.get("x_mm") or a.get("n_per_row")):
+        import india_connections as _C
+        eng = _C.anchor_points(a, B, L)
+        if eng:
+            # the engine's own layout (india_connections.anchor_points): declared points, ring, or rows at +-f_mm
+            pts = eng
+        elif not self.peb and (a.get("x_mm") or a.get("n_per_row")):
             # the engine's layout (india_connections._anchor_positions): x_mm, or n_per_row at pitch_mm centred, on
             # the tension lines at +-f_mm; further rows of a side step inwards by the pitch
             xs = [float(x) for x in a["x_mm"]] if a.get("x_mm") else \
@@ -1550,6 +1559,13 @@ class Builder:
             {"role": "anchor", "field": "embedment_mm", "value": emb, "unit": "mm", "source": ptr + "/anchors/embedment/L_mm"}]
         joint["parameters"] = {"plate_L_mm": L, "plate_B_mm": B, "plate_t_mm": t, "anchors": n_, "anchor_d_mm": dia,
                                "anchor_row_offset_mm": f_, "anchor_pitch_mm": p_, "embedment_mm": emb}
+        if lay_note:
+            # the declared anchors reached the column steel: the engine laid them out again (and may have grown the
+            # plate); the rows whose value it set carry the rule as their derivation
+            joint["parameters"]["anchor_layout"] = lay_note
+            for row in joint["selection"]:
+                if row["field"] in ("length_mm", "width_mm", "count"):
+                    row["derivation"] = "india_connections.clear_anchor_layout: " + lay_note
         self.counts["column base"] += 1
 
     # ------------------------------------------------------------------ physical ends

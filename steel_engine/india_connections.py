@@ -10,6 +10,7 @@ The Whitmore 30-degree spread is ENGINEERING PRACTICE (not an IS 800 clause) and
 """
 from __future__ import annotations
 
+import copy
 import math
 from typing import Any, Dict, Optional
 
@@ -695,6 +696,181 @@ def _anchor_positions(a, nt, key="x_mm"):
     return None, None
 
 
+def anchor_clearance_mm(d_mm):
+    """Least distance from an anchor's centre to the column steel for the nut, washer and a socket spanner: IS 1364
+    nut across flats about 1.5 d, a socket about 1.5 x the nut across flats -> radius 1.125 d, plus 3 mm assembly
+    tolerance (detailing practice, outside IS 800 -- EOR VERIFY)."""
+    return 1.125 * float(d_mm) + 3.0
+
+
+def anchor_points(a, B_mm, L_mm):
+    """Every anchor of a base as (u across B, v along L) mm from the plate centre (L along the column depth):
+    anchors.points_mm when declared (clear_anchor_layout writes them); a perimeter ring (n on each face, corners
+    shared); else the rows at v = +/- f_mm with anchors.x_mm, or n_per_row (else n_tension) at pitch_mm centred,
+    further rows of a side stepping inwards by the pitch (n_total / 2 per side).  None when f_mm is not declared."""
+    a = a or {}
+    if a.get("points_mm"):
+        return [(float(u), float(v)) for u, v in a["points_mm"]]
+    if a.get("f_mm") is None:
+        return None
+    f = float(a["f_mm"])
+    n_row = int(a.get("n_per_row") or 0)
+    n_tot = int(a.get("n_total") or 2 * max(int(a.get("n_tension") or 1), n_row, 1))
+    if (a.get("f_y_mm") is not None and n_row >= 2 and n_tot == 4 * n_row - 4
+            and "ring" in str(a.get("note") or a.get("layout") or "")):
+        fy_ = float(a["f_y_mm"])
+        lin = lambda h: [-h + 2.0 * h * i / (n_row - 1) for i in range(n_row)]
+        pts = []
+        for q in [(u, sv * f) for sv in (-1, 1) for u in lin(fy_)] + [(sv * fy_, v) for sv in (-1, 1) for v in lin(f)]:
+            if not any(abs(q[0] - r[0]) < 1.0 and abs(q[1] - r[1]) < 1.0 for r in pts):
+                pts.append(q)
+        return pts
+    p_ = float(a.get("pitch_mm") or 100.0)
+    if a.get("x_mm"):
+        xs = [float(x) for x in a["x_mm"]]
+    else:
+        k = n_row or int(a.get("n_tension") or 2)
+        xs = [-(k - 1) * p_ / 2.0 + i * p_ for i in range(k)]
+    per_side = max(n_tot // 2, 1)
+    return [(xs[k % len(xs)], sv * (f - (k // len(xs)) * p_)) for sv in (-1, 1) for k in range(per_side)]
+
+
+def _col_outline(col):
+    """Column section at the base for anchor clearance: {shape 'I' | 'box' | 'CHS', d, bf, tf, tw, r} (mm, x across
+    the flanges = u, y along the depth = v)."""
+    col = dict(col or {})
+    shape = str(col.get("shape") or "I")
+    shape = "CHS" if shape.upper() in ("CHS", "PIPE", "ROUND") else ("box" if shape.lower() in ("box", "rhs", "shs")
+                                                                       else "I")
+    d = float(col["d"])
+    bf = float(col.get("bf") or d)
+    tf = float(col.get("tf") or 0.0)
+    tw = float(col.get("tw") or tf)
+    return shape, d, bf, tf, tw, float(col.get("r") or 0.0)
+
+
+def anchor_column_gap(u, v, col):
+    """Clear distance (mm) from an anchor centre (u, v) to the column steel (0 inside it).  A box / tube counts as
+    solid (an anchor inside cannot be reached); an I-section's root fillets widen the web near the flanges."""
+    shape, d, bf, tf, tw, r = _col_outline(col)
+
+    def rect(x0, x1, y0, y1):
+        return math.hypot(max(x0 - u, 0.0, u - x1), max(y0 - v, 0.0, v - y1))
+    if shape == "CHS":
+        return max(math.hypot(u, v) - d / 2.0, 0.0)
+    if shape == "box":
+        return rect(-bf / 2, bf / 2, -d / 2, d / 2)
+    h = d / 2.0
+    return min(rect(-bf / 2, bf / 2, h - tf, h), rect(-bf / 2, bf / 2, -h, -h + tf), rect(-tw / 2, tw / 2, -h, h),
+               rect(-tw / 2 - r, tw / 2 + r, h - tf - r, h), rect(-tw / 2 - r, tw / 2 + r, -h, -h + tf + r))
+
+
+def clear_anchor_layout(sp, col):
+    """A base whose declared anchors reach the column steel (anchor_column_gap below anchor_clearance_mm) is laid out
+    again clear of it, keeping the count, diameter, grade and embedment:
+    - anchors declared between the flanges of an I column (f_mm <= d/2 - tf; the pinned PEB base): two columns of n/2
+      either side of the web, clear of the web, its fillets and the flanges;
+    - otherwise, or when that does not fit: rows beyond the column depth (v >= d/2 + clearance), n/2 a side at the
+      pitch across B, further rows inwards by the pitch; the plate grows along L (and B) in 50 mm steps when they
+      do not fit with the IS 800 10.2.4.2 edge distance and the 10.2.2 2.5 d pitch.
+    Returns (spec, note): the spec unchanged and None when the layout is clear (or not derivable); else a copy with
+    anchors.points_mm and the derived f_mm / n_tension / x_mm / pitch_mm / f_y_mm / n_tension_y / edge_mm (and
+    B_mm / L_mm when grown), and the note stating the change."""
+    a = (sp or {}).get("anchors")
+    if not isinstance(a, dict) or not a.get("d_mm") or sp.get("B_mm") is None or sp.get("L_mm") is None or not col:
+        return sp, None
+    if str(sp.get("type") or "").lower() == "embedded":
+        return sp, None
+    B, L = float(sp["B_mm"]), float(sp["L_mm"])
+    pts = anchor_points(a, B, L)
+    if not pts:
+        return sp, None
+    dia = float(a["d_mm"])
+    c = anchor_clearance_mm(dia)
+    gaps = [anchor_column_gap(u, v, col) for u, v in pts]
+    if min(gaps) >= c - 0.05:
+        return sp, None
+    shape, d, bf, tf, tw, r = _col_outline(col)
+    n = max(int(a.get("n_total") or len(pts)), len(pts))
+    d0 = dia + (2.0 if dia <= 24 else 3.0)
+    e = max(float(a.get("edge_mm") or 0.0), 1.5 * d0)
+    pmin = 2.5 * dia
+    p_decl = float(a.get("pitch_mm") or pmin)
+    up50 = lambda x: math.ceil(x / 50.0 - 1e-9) * 50.0
+
+    def inside():
+        m = int(math.ceil(n / 2.0))
+        u0, umax = tw / 2.0 + r + c, B / 2.0 - e
+        vmax = min(d / 2.0 - tf - r - c, L / 2.0 - e)
+        if shape != "I" or u0 > umax or vmax < 0:
+            return None
+        if m == 1:
+            vs = [0.0]
+        else:
+            vv = min(vmax, max(float(a.get("f_mm") or 0.0), (m - 1) * pmin / 2.0))
+            if 2.0 * vv / (m - 1) < pmin - 1e-6:
+                return None
+            vs = [-vv + 2.0 * vv * i / (m - 1) for i in range(m)]
+        u = min(umax, max(u0, p_decl / 2.0))
+        return [(su * u, v) for su in (-1.0, 1.0) for v in vs], B, L
+
+    def outside():
+        per = int(math.ceil(n / 2.0))
+        f_req = d / 2.0 + c
+        B2 = B
+        nrow_max = int((B2 - 2.0 * e) // pmin) + 1 if B2 > 2.0 * e else 1
+        rows = int(math.ceil(per / float(max(nrow_max, 1))))
+        if rows > 2:                              # more than two rows a side: widen the plate instead
+            rows = 2
+            B2 = max(B2, up50(2.0 * e + (int(math.ceil(per / 2.0)) - 1) * pmin))
+        nrow = int(math.ceil(per / float(rows)))
+        L2 = max(L, up50(2.0 * (f_req + (rows - 1) * pmin + e)))
+        f = L2 / 2.0 - e
+        if nrow > 1:
+            pu = max(pmin, min(p_decl, (B2 - 2.0 * e) / (nrow - 1)))
+            us = [-(nrow - 1) * pu / 2.0 + i * pu for i in range(nrow)]
+        else:
+            us = [0.0]
+        out = [(u, sv * (f - j * pmin)) for sv in (-1.0, 1.0) for j in range(rows) for u in us]
+        return out, B2, L2
+
+    declared_inside = shape == "I" and a.get("f_mm") is not None and float(a["f_mm"]) <= d / 2.0 - tf
+    res = (inside() if declared_inside else None) or outside()
+    new, B2, L2 = res
+    if min(anchor_column_gap(u, v, col) for u, v in new) < c - 0.05:
+        return sp, None
+    sp2 = copy.deepcopy(sp)
+    a2 = sp2["anchors"]
+    a2["points_mm"] = [[round(u, 1), round(v, 1)] for u, v in new]
+    f = max(v for _, v in new)
+    row = sorted(u for u, v in new if abs(v - f) < 0.5)
+    a2.update(n_total=len(new), f_mm=round(f, 1), n_tension=len(row), x_mm=[round(u, 1) for u in row],
+              n_per_row=len(row), layout="explicit")
+    gaps_ = sorted({round(math.dist(p1, p2), 1) for i, p1 in enumerate(new) for p2 in new[i + 1:]})
+    a2["pitch_mm"] = gaps_[0] if gaps_ else round(pmin, 1)
+    fy_ = max(abs(u) for u, _ in new)
+    a2["f_y_mm"] = round(fy_, 1)
+    a2["n_tension_y"] = sum(1 for u, _ in new if abs(u - fy_) < 0.5)
+    a2["edge_mm"] = round(min(B2 / 2.0 - fy_, L2 / 2.0 - max(abs(v) for _, v in new)), 1)
+    a2.pop("y_mm", None)
+    if sp2.get("layout") == "ring":
+        sp2["layout"] = "explicit"
+    grown = []
+    if L2 > L + 1e-6:
+        sp2["L_mm"] = L2
+        grown.append("L %g -> %g" % (L, L2))
+    if B2 > B + 1e-6:
+        sp2["B_mm"] = B2
+        grown.append("B %g -> %g" % (B, B2))
+    note = ("anchor layout: the declared anchors came within %.0f mm of the column steel (needed %.0f mm: nut, washer "
+            "and socket); laid out again %s, %d anchors%s" %
+            (min(gaps), c, "between the flanges either side of the web" if max(abs(v) for _, v in new) < d / 2.0
+             else "in rows beyond the column depth",
+             len(new), (" (plate " + ", ".join(grown) + ")") if grown else ""))
+    a2["layout_note"] = note
+    return sp2, note
+
+
 def stiffened_base_checks(*, stiffeners, axis, P_N, bearing, T_anchor_N, anchors, B_mm, L_mm, t_plate_mm,
                           fy_plate_MPa, col_d_mm, col_bf_mm, col_tf_mm, M_unstiff_comp=None, M_unstiff_ten=None,
                           uniform_w=None):
@@ -1077,7 +1253,8 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
                       shear_key=None, shear_key_source=None, shear_key_cite=None, friction_mu=0.45, weld_length_mm=None, col_perimeter_mm=None, embedment=None,
                       sfrs_moment_factor=1.2, Ec_source=None, col_A_mm2=None, stiffeners=None,
                       stiffener_axis="z", plate_grade=None, job_steel_grade=None, breakout_delegation=None,
-                      is800_edition="2007", pedestal_area_mm2=None, grout_fck_MPa=None, transfers_earthquake=False):
+                      is800_edition="2007", pedestal_area_mm2=None, grout_fck_MPa=None, transfers_earthquake=False,
+                      col_tw_mm=None, col_shape=None, col_r_mm=None):
     """Column base per IS 800 7.4 (P + M + V) - a CHECK of declared geometry; it never sizes from demand.
 
     Axis: moment about the axis perpendicular to L (L = plate dimension along the moment, B across).
@@ -1273,8 +1450,19 @@ def base_plate_design(*, P_N, M_Nmm=0.0, V_N=0.0, B_mm, L_mm, t_plate_mm, fy_pla
                                                     cite="edge >= 1.5 d0 (min, sheared/rough edge 1.7 d0)")
         if a.get("pitch_mm") and a.get("n_per_row"):
             span = (a["n_per_row"] - 1) * a["pitch_mm"] + 2 * (a.get("edge_mm") or 0)
+            if a.get("x_mm"):
+                span = max(a["x_mm"]) - min(a["x_mm"]) + 2 * (a.get("edge_mm") or 0)
             checks["geometry_anchor_fit"] = _geom_gate(span, B_mm, clause="geometric feasibility",
                                                    cite="anchor row must fit in the plate width")
+        pts_ = anchor_points(a, B_mm, L_mm) if a.get("d_mm") else None
+        if pts_ and col_d_mm:
+            col_ = {"shape": col_shape or "I", "d": col_d_mm, "bf": col_bf_mm, "tf": col_tf_mm, "tw": col_tw_mm,
+                    "r": col_r_mm}
+            gap_ = min(anchor_column_gap(u, v, col_) for u, v in pts_)
+            checks["geometry_anchor_column_clearance"] = _geom_gate(
+                round(anchor_clearance_mm(a["d_mm"]), 1), round(gap_, 1), clause="detailing (outside IS 800; EOR VERIFY)",
+                cite="anchor centre to the column steel >= nut / washer and socket clearance 1.125 d + 3 mm (%d anchors; "
+                     "%s)" % (len(pts_), "declared points" if a.get("points_mm") else "rows at +/- f_mm"))
         emb = anchorage_embedment_capacity(embedment if embedment else a.get("embedment"), a.get("d_mm"),
                                            anchor_grade=a.get("grade"))
         if emb and emb.get("found"):
@@ -1427,6 +1615,8 @@ def _biaxial_anchor_points(a, B_mm, L_mm):
     Anchors not located by these keys are left out (fewer anchors: more bearing and more tension per anchor, the
     conservative side).  None when the major-axis rows cannot be located."""
     a = a or {}
+    if a.get("points_mm"):
+        return [(round(float(v), 1), round(float(u), 1), 1.0) for u, v in a["points_mm"]]
     if a.get("f_mm") is None or not a.get("n_tension"):
         return None
     ys, rows = _anchor_positions(a, a.get("n_tension"))
@@ -1543,6 +1733,54 @@ def _biaxial_contact_solution(P_N, Mz_Nmm, My_Nmm, B_mm, L_mm, anchor_pts, Ab_mm
             "residual": res, "iterations": it, "plane_MPa": [float(t[0]), float(t[1]) / hx, float(t[2]) / hy]}
 
 
+def _side_factor(c, kc, kt, rc, rt, extra_comp=None):
+    """Scale factor of a row's demand when its compression-side part grows by rc and its tension-side part by rt:
+    max(comp rc, ten rt) / max(comp, ten) from the row's components; None when the row carries neither."""
+    vc, vt = c.get(kc), c.get(kt)
+    comp = [v for v in (vc, extra_comp) if v is not None]
+    if not comp and vt is None:
+        return None
+    d0 = max(comp + ([vt] if vt is not None else []))
+    if d0 <= 0:
+        return 1.0
+    return max([v * rc for v in comp] + [vt * rt if vt is not None else 0.0]) / d0
+
+
+def _biaxial_scaled_row_dc(base, c, rows, rc, rt, col_tf_mm):
+    """D/C of one uniaxial plate / gusset row under the compatible biaxial field (_biaxial_partial_contact_2026):
+    compression-side demand x rc, tension-side demand x rt, the 7.4.3.1 tf floor kept, the 9.2.2 high-shear moment
+    reduction of a gusset taken at the scaled shear.  A row without components scales by max(rc, rt, 1)."""
+    dc = float(c["dc"])
+    if base == "plate_thickness_7_4_3_1" and c.get("ts_mm") is not None and c.get("t_prov_mm"):
+        t_req = max(float(c["ts_mm"]) * math.sqrt(max(rc, 0.0)), float(col_tf_mm or 0.0))
+        return (t_req / float(c["t_prov_mm"])) ** 2
+    if base == "plate_thickness":
+        f = _side_factor(c, "M_comp_side", "M_tension_side", rc, rt, extra_comp=c.get("M_side_zone"))
+        Mu = c.get("M_per_mm")
+        if f is not None and Mu:
+            d0 = max(v for v in (c.get("M_comp_side"), c.get("M_tension_side"), c.get("M_side_zone")) if v is not None)
+            return dc * f * d0 / float(Mu)
+    fV = _side_factor(rows.get("gusset_shear_8_4") or {}, "V_comp_N", "V_ten_N", rc, rt)
+    fM = _side_factor(rows.get("gusset_bending") or {}, "M_comp_Nmm", "M_ten_Nmm", rc, rt)
+    if base == "gusset_shear_8_4" and fV is not None:
+        return dc * fV
+    if base == "gusset_bending" and fM is not None:
+        sh = rows.get("gusset_shear_8_4") or {}
+        Vd, Vu = sh.get("limit"), sh.get("value")
+        if Vd and Vu is not None and fV is not None:
+            beta = lambda V: (2.0 * V / Vd - 1.0) ** 2 if V > 0.6 * Vd else 0.0
+            keep = (1.0 - beta(Vu * fV)) / max(1.0 - beta(Vu), 1e-9)
+            return dc * fM / max(keep, 1e-9)
+        return dc * fM
+    if base == "gusset_weld_to_column_10_5_7" and (fV is not None or fM is not None):
+        return dc * max(f for f in (fV, fM) if f is not None)        # sqrt(fb^2 + 3q^2) / (V, M) resultant: linear
+    if base == "gusset_weld_to_plate_10_5_7":
+        f = _side_factor(c, "q_comp_N_per_mm", "q_ten_N_per_mm", rc, rt)
+        if f is not None:
+            return dc * f
+    return dc * max(rc, rt, 1.0)
+
+
 def _biaxial_partial_contact_2026(out, rz, ry, a, *, P_N, Mz, My, B_mm, L_mm, col_d_mm, col_bf_mm, col_tf_mm, kw):
     """IS 800:2026 14.4.1 / 14.4.3.2: a base in partial contact under biaxial bending (P/A below the biaxial bending
     pressure) -- the compatible solution (_biaxial_contact_solution) gives the corner bearing, the anchor tensions
@@ -1594,7 +1832,10 @@ def _biaxial_partial_contact_2026(out, rz, ry, a, *, P_N, Mz, My, B_mm, L_mm, co
                 cite="most loaded anchor (compatible biaxial solution)", embedment=emb)
     # plate (14.4.3.2): the uniaxial plate (and gusset) rows scaled by the biaxial / uniaxial peak pressure and
     # anchor-row tension (plate moments are linear in both); without a uniaxial row, the compression-side cantilever under the corner
-    # pressure over the larger projection
+    # pressure over the larger projection.  Each side of a row is scaled by its own ratio (compression-side demand
+    # by fp_b / fp_u, tension-side demand by the anchor-row tension / T_u), from the components the row carries; the
+    # 7.4.3.1 ts >= tf floor and the geometric gates (gusset outstand) do not scale (Ex9 issue 9: a minor-axis row
+    # whose own pressure / tension is ~0 was multiplied whole by the larger of the two ratios, D/C 100-1300 x)
     fp_b = sol["fp_max_MPa"]
     xs = sorted({round(p[0], 1) for p in sol["anchors"]})
     ys = sorted({round(p[1], 1) for p in sol["anchors"]})
@@ -1606,23 +1847,16 @@ def _biaxial_partial_contact_2026(out, rz, ry, a, *, P_N, Mz, My, B_mm, L_mm, co
             continue
         fp_u = (r_ax.get("bearing") or {}).get("fp_max_MPa")
         T_u = (r_ax.get("demands") or {}).get("T_anchor_N")
-        for k, c in out["checks"].items():
-            if not k.startswith(pre) or (pre == "" and k.startswith("y:")) or not isinstance(c, dict):
+        rc = fp_b / fp_u if fp_u else 1.0
+        rt = row_t / T_u if T_u else 1.0
+        rows = {k[len(pre):]: c for k, c in out["checks"].items()
+                if k.startswith(pre) and not (pre == "" and k.startswith("y:")) and isinstance(c, dict)}
+        for base, c in rows.items():
+            if not base.startswith(("plate_thickness", "gusset_")) or c.get("dc") is None or c.get("gate"):
                 continue
-            base = k[len(pre):]
-            if not base.startswith(("plate_thickness", "gusset_")) or c.get("dc") is None:
-                continue
-            mc, mt = c.get("M_comp_side"), c.get("M_tension_side")
-            if mc is not None or mt is not None:
-                Mu0 = max(v for v in (mc, mt) if v is not None)
-                Mb = max((mc or 0.0) * (fp_b / fp_u if fp_u else 1.0),
-                         (mt or 0.0) * (row_t / T_u if T_u else 1.0))
-                dc = c["dc"] * Mb / Mu0 if Mu0 > 0 else c["dc"]
-            else:
-                ratio = max(fp_b / fp_u if fp_u else 1.0, row_t / T_u if T_u else 1.0, 1.0)
-                dc = c["dc"] * ratio
+            dc = _biaxial_scaled_row_dc(base, c, rows, rc, rt, col_tf_mm)
             if worst is None or dc > worst[0]:
-                worst = (dc, k)
+                worst = (dc, pre + base)
     if worst is None:
         cur = rz.get("is800_edition") == "2026"
         m = max((L_mm - col_d_mm) / 2.0 if cur else (L_mm - 0.95 * col_d_mm) / 2.0,
