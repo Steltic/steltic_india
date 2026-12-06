@@ -234,6 +234,15 @@ def design_and_report(name, cfg=None, do_report=True):
                         f.write(body)
             except Exception as ex:
                 out["design_status_error"] = str(ex)
+        # 6) openBIM India: the physical handoff of a finished PEB job (members, connection parts and typed
+        #    selections from the native records), written last so it fingerprints the final job files
+        try:
+            import openbim_physical as OP
+            if E._india_job(cfg) and OP.supported(root):
+                import openbim_handoff as OH
+                out["openbim_handoff"] = str(OH.export_handoff(root))
+        except Exception as ex:
+            out["openbim_handoff_error"] = str(ex)
 
     # End-of-run reminder the agent sees in the tool output, right before it replies to the user.
     out["NEXT_STEP"] = ("MANDATORY before you finish: (a) the model must be COMPLETE (model_complete must PASS -- every "
