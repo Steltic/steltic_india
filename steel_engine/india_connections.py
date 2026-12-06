@@ -1419,6 +1419,226 @@ def _bearing_fails(r, target=None):
     return False
 
 
+def _biaxial_anchor_points(a, B_mm, L_mm):
+    """Anchor points (x along L, y along B, mm from the plate centre) and the count used for the compatible biaxial
+    contact solution: the major-axis tension rows at x = +/- f_mm, positioned across the plate by
+    _anchor_positions (anchors.x_mm, else n_per_row at pitch_mm centred; n_tension / positions rows stacked at the
+    same x), plus minor-axis rows at y = +/- f_y_mm when their positions along L are declared (anchors.y_mm).
+    Anchors not located by these keys are left out (fewer anchors: more bearing and more tension per anchor, the
+    conservative side).  None when the major-axis rows cannot be located."""
+    a = a or {}
+    if a.get("f_mm") is None or not a.get("n_tension"):
+        return None
+    ys, rows = _anchor_positions(a, a.get("n_tension"))
+    if not ys:
+        if int(a["n_tension"]) == 1:
+            ys, rows = [0.0], 1.0
+        else:
+            return None
+    f = float(a["f_mm"])
+    pts = {}
+    for sx in (-1.0, 1.0):
+        for y in ys:
+            pts[(round(sx * f, 1), round(float(y), 1))] = rows
+    n_row = int(a.get("n_per_row") or 0)
+    if (a.get("f_y_mm") is not None and not a.get("y_mm") and n_row >= 2 and a.get("n_total")
+            and int(a["n_total"]) == 4 * n_row - 4 and "ring" in str(a.get("note") or a.get("layout") or "")):
+        # perimeter ring (hr_autosize ring layout): n anchors on each face, corners shared -- the faces at +/- f_y
+        # hold n anchors from -f to +f
+        fy_ = float(a["f_y_mm"])
+        for sy in (-1.0, 1.0):
+            for i in range(n_row):
+                k = (round(-f + 2.0 * f * i / (n_row - 1), 1), round(sy * fy_, 1))
+                if not any(abs(k[0] - q[0]) < 1.0 and abs(k[1] - q[1]) < 1.0 for q in pts):
+                    pts[k] = 1.0
+    if a.get("f_y_mm") is not None and a.get("y_mm"):
+        fy_ = float(a["f_y_mm"])
+        rows_y = max(float(a.get("n_tension_y") or len(a["y_mm"])) / len(a["y_mm"]), 1.0)
+        for sy in (-1.0, 1.0):
+            for x in a["y_mm"]:
+                k = (round(float(x), 1), round(sy * fy_, 1))
+                if not any(abs(k[0] - q[0]) < 1.0 and abs(k[1] - q[1]) < 1.0 for q in pts):
+                    pts[k] = rows_y
+    return [(x, y, m) for (x, y), m in pts.items()]
+
+
+def _biaxial_contact_solution(P_N, Mz_Nmm, My_Nmm, B_mm, L_mm, anchor_pts, Ab_mm2, n_mod, grid=120):
+    """Rigid base plate under P (compression +), Mz (about the axis across L: compression towards +x) and My (about
+    the axis across B: compression towards +y) on a linearly varying, compression-only bearing pressure (IS 800:2026
+    14.4.1; 14.4.3.2 special calculation for a non-uniform pressure), the anchors elastic in tension only (plane
+    sections, modular ratio n = Es/Ec, anchors in the compression zone ignored) -- the biaxial form of the uniaxial
+    elastic compatibility solution (_bearing_linear).
+
+    The pressure plane s(x, y) = a + b x + c y (MPa) minimises the convex potential
+    int 1/2 max(s, 0)^2 dA + sum 1/2 n Ab m_i min(s_i, 0)^2 - (a P + b Mz + c My), whose gradient is the equilibrium
+    residual; Newton steps with a backtracking line search converge to the unique solution.  The plate is integrated
+    on a grid x grid midpoint mesh.  Returns {fp_max_MPa (at the most compressed corner), anchors [(x, y, T_N per
+    anchor)], T_max_N, C_N, contact_fraction, residual, iterations} or None when it does not converge (no anchors in
+    a net-uplift case)."""
+    import numpy as np
+    B, L = float(B_mm), float(L_mm)
+    P, Mz, My = float(P_N), float(Mz_Nmm), float(My_Nmm)
+    hx, hy = L / 2.0, B / 2.0
+    # normalised coordinates u = x / hx, v = y / hy; s = a + b u + c v
+    u = (np.arange(grid) + 0.5) / grid * 2.0 - 1.0
+    U, V = np.meshgrid(u, u, indexing="ij")
+    U, V = U.ravel(), V.ravel()
+    dA = B * L / grid ** 2
+    pts = [(x / hx, y / hy, n_mod * Ab_mm2 * m) for x, y, m in (anchor_pts or [])]
+    au = np.array([p[0] for p in pts]) if pts else np.zeros(0)
+    av = np.array([p[1] for p in pts]) if pts else np.zeros(0)
+    ak = np.array([p[2] for p in pts]) if pts else np.zeros(0)
+    g = np.array([P, Mz / hx, My / hy])
+
+    def pot(t):
+        s = t[0] + t[1] * U + t[2] * V
+        si = t[0] + t[1] * au + t[2] * av
+        return 0.5 * dA * np.sum(np.maximum(s, 0.0) ** 2) + 0.5 * np.sum(ak * np.minimum(si, 0.0) ** 2) - t @ g
+
+    def grad_hess(t):
+        s = t[0] + t[1] * U + t[2] * V
+        on = s > 0.0
+        phi = np.vstack([np.ones_like(U[on]), U[on], V[on]])
+        r = dA * phi @ s[on]
+        H = dA * phi @ phi.T
+        si = t[0] + t[1] * au + t[2] * av
+        ten = si < 0.0
+        if ten.any():
+            pa = np.vstack([np.ones(int(ten.sum())), au[ten], av[ten]])
+            r = r + pa @ (ak[ten] * si[ten])
+            H = H + (pa * ak[ten]) @ pa.T
+        return r - g, H
+
+    A = B * L
+    t = np.array([P / A if P > 0 else 0.0, 3.0 * Mz / (hx * A), 3.0 * My / (hy * A)])
+    if P <= 0:
+        t[0] = 1e-3 * (abs(t[1]) + abs(t[2]) + 1e-6)
+    scale = max(abs(P), abs(Mz) / hx, abs(My) / hy, 1.0)
+    it, res = 0, None
+    for it in range(1, 101):
+        r, H = grad_hess(t)
+        res = float(np.max(np.abs(r))) / scale
+        if res < 1e-9:
+            break
+        H = H + np.eye(3) * 1e-12 * max(np.trace(H), 1e-30)
+        try:
+            d = -np.linalg.solve(H, r)
+        except np.linalg.LinAlgError:
+            return None
+        f0, step = pot(t), 1.0
+        while step > 1e-8 and pot(t + step * d) > f0 + 1e-4 * step * float(r @ d):
+            step *= 0.5
+        t = t + step * d
+    else:
+        return None
+    if res is None or res > 1e-6:
+        return None
+    corners = [t[0] + su * t[1] + sv * t[2] for su in (-1.0, 1.0) for sv in (-1.0, 1.0)]
+    s = t[0] + t[1] * U + t[2] * V
+    si = t[0] + t[1] * au + t[2] * av
+    T = [(pts_[0], pts_[1], float(-n_mod * Ab_mm2 * min(sv_, 0.0))) for pts_, sv_ in zip(anchor_pts or [], si)]
+    return {"fp_max_MPa": float(max(max(corners), 0.0)), "anchors": T, "T_max_N": max([x[2] for x in T] or [0.0]),
+            "C_N": float(dA * np.sum(np.maximum(s, 0.0))), "contact_fraction": float(np.mean(s > 0.0)),
+            "residual": res, "iterations": it, "plane_MPa": [float(t[0]), float(t[1]) / hx, float(t[2]) / hy]}
+
+
+def _biaxial_partial_contact_2026(out, rz, ry, a, *, P_N, Mz, My, B_mm, L_mm, col_d_mm, col_bf_mm, col_tf_mm, kw):
+    """IS 800:2026 14.4.1 / 14.4.3.2: a base in partial contact under biaxial bending (P/A below the biaxial bending
+    pressure) -- the compatible solution (_biaxial_contact_solution) gives the corner bearing, the anchor tensions
+    and the plate rows; out['checks'] is updated in place.  Missing anchor geometry, bolt area or modular ratio
+    leave the 'biaxial_contact_review' row not evaluated with the reason."""
+    clause = "IS 800:2026 14.4.1, 14.4.3.2"
+    pts = _biaxial_anchor_points(a, B_mm, L_mm)
+    Anb = a.get("Anb_mm2") or (0.78 * math.pi * float(a["d_mm"]) ** 2 / 4.0 if a.get("d_mm") else None)
+    n = (rz.get("bearing") or {}).get("modular_ratio")
+    if not n:
+        Ec = kw.get("Ec_MPa") or ec_is456(kw["fck_MPa"])
+        n = kw.get("modular_ratio") or E_MPA / Ec
+    miss = "anchor rows (anchors.f_mm, n_tension, positions)" if not pts else ("anchor area (d_mm / Anb_mm2)"
+                                                                              if not Anb else None)
+    sol = None if miss else _biaxial_contact_solution(P_N, Mz, My, B_mm, L_mm, pts, float(Anb), float(n))
+    if sol is None:
+        out["checks"]["biaxial_contact_review"] = _check(
+            None, None, clause=clause, cite="partial contact under biaxial bending",
+            reason=("compatible biaxial solution needs " + miss) if miss else "no equilibrium solution (anchors)")
+        return
+    cite = ("compatible biaxial solution: rigid plate, linearly varying compression-only bearing, anchors elastic "
+            "in tension (n = %.2f, %d anchor positions, %.0f%% of the plate in contact)"
+            % (n, len(pts), 100.0 * sol["contact_fraction"]))
+    fb = rz["bearing"]["limit_MPa"]
+    out["checks"]["bearing_biaxial"] = _check(sol["fp_max_MPa"], fb, clause=clause,
+                                              cite="most compressed corner; " + cite)
+    out["bearing_biaxial_solution"] = {k: v for k, v in sol.items()}
+    Tmax = sol["T_max_N"]
+    t_row = (rz["checks"].get("anchor_tension_10_3_5") or {})
+    if a.get("d_mm"):
+        one = bolt_capacity_is800(a["d_mm"], a.get("grade", "4.6"), nn=1, ns=0, e_mm=None, p_mm=None,
+                                  fub_MPa=a.get("fub_MPa"), fyb_MPa=a.get("fyb_MPa"), Anb_mm2=a.get("Anb_mm2"))
+        Tdb, Vdsb = one.get("Tdb_N"), one.get("Vdsb_N")
+        tcl = t_row.get("clause") or "IS 800:2007 10.3.5"
+        if Tdb:
+            out["checks"]["anchor_tension_biaxial_compatible"] = _check(Tmax, Tdb, clause=tcl,
+                                                                        cite="most loaded anchor; " + cite)
+        V_one = float((rz["checks"].get("anchor_shear_10_3_3") or {}).get("value") or 0.0)
+        if Tdb and Vdsb:
+            ccl = (rz["checks"].get("anchor_combined_10_3_6") or {}).get("clause") or "IS 800:2007 10.3.6"
+            out["checks"]["anchor_combined_biaxial_compatible"] = _check(
+                (V_one / Vdsb) ** 2 + (Tmax / Tdb) ** 2, 1.0, clause=ccl,
+                cite="(V/Vdb)^2 + (T/Tdb)^2 <= 1, most loaded anchor; " + cite)
+        emb = anchorage_embedment_capacity(kw.get("embedment") or a.get("embedment"), a.get("d_mm"),
+                                           anchor_grade=a.get("grade"))
+        if emb and emb.get("found") and Tmax > 0:
+            out["checks"]["anchorage_embedment_biaxial_compatible"] = _check(
+                Tmax, emb["capacity_N"], clause=emb["cite"] if emb["method"] == "asserted" else emb["clause"],
+                cite="most loaded anchor (compatible biaxial solution)", embedment=emb)
+    # plate (14.4.3.2): the uniaxial plate (and gusset) rows scaled by the biaxial / uniaxial peak pressure and
+    # anchor-row tension (plate moments are linear in both); without a uniaxial row, the compression-side cantilever under the corner
+    # pressure over the larger projection
+    fp_b = sol["fp_max_MPa"]
+    xs = sorted({round(p[0], 1) for p in sol["anchors"]})
+    ys = sorted({round(p[1], 1) for p in sol["anchors"]})
+    rowz = max([sum(t for x, y, t in sol["anchors"] if round(x, 1) == xv) for xv in xs] or [0.0])
+    rowy = max([sum(t for x, y, t in sol["anchors"] if round(y, 1) == yv) for yv in ys] or [0.0])
+    worst = None
+    for pre, r_ax, row_t in (("", rz, rowz), ("y:", ry, rowy)):
+        if r_ax is None:
+            continue
+        fp_u = (r_ax.get("bearing") or {}).get("fp_max_MPa")
+        T_u = (r_ax.get("demands") or {}).get("T_anchor_N")
+        for k, c in out["checks"].items():
+            if not k.startswith(pre) or (pre == "" and k.startswith("y:")) or not isinstance(c, dict):
+                continue
+            base = k[len(pre):]
+            if not base.startswith(("plate_thickness", "gusset_")) or c.get("dc") is None:
+                continue
+            mc, mt = c.get("M_comp_side"), c.get("M_tension_side")
+            if mc is not None or mt is not None:
+                Mu0 = max(v for v in (mc, mt) if v is not None)
+                Mb = max((mc or 0.0) * (fp_b / fp_u if fp_u else 1.0),
+                         (mt or 0.0) * (row_t / T_u if T_u else 1.0))
+                dc = c["dc"] * Mb / Mu0 if Mu0 > 0 else c["dc"]
+            else:
+                ratio = max(fp_b / fp_u if fp_u else 1.0, row_t / T_u if T_u else 1.0, 1.0)
+                dc = c["dc"] * ratio
+            if worst is None or dc > worst[0]:
+                worst = (dc, k)
+    if worst is None:
+        cur = rz.get("is800_edition") == "2026"
+        m = max((L_mm - col_d_mm) / 2.0 if cur else (L_mm - 0.95 * col_d_mm) / 2.0,
+                (B_mm - col_bf_mm) / 2.0 if cur else (B_mm - 0.8 * col_bf_mm) / 2.0, 0.0)
+        fy_p = (rz.get("plate_fy") or {}).get("fy_used_MPa") or kw.get("fy_plate_MPa")
+        Mu = fp_b * m ** 2 / 2.0
+        Mcap = 0.2 * float(kw["t_plate_mm"]) ** 2 * float(fy_p) / GAMMA_M0
+        out["checks"]["plate_thickness_biaxial"] = _check(Mu, Mcap, clause=clause,
+                                                          cite="corner pressure as a uniform cantilever load over "
+                                                               "the larger projection; " + cite)
+    else:
+        out["checks"]["plate_thickness_biaxial"] = _check(
+            worst[0], 1.0, clause=clause,
+            cite="governing uniaxial plate row (%s) scaled by the biaxial corner pressure / anchor-row tension; %s"
+                 % (worst[1], cite))
+
+
 def base_plate_design_biaxial(*, fck_upgrade=True, fck_max_MPa=None, fck_bearing_target=None, **kw):
     """Column base under concurrent P, Mz and My (_base_plate_design_biaxial_at, below), with the concrete grade rule:
     when a plate bearing row (14.4.1 / 7.4.1) fails at the declared fck_MPa, the base is checked again at the next
@@ -1575,8 +1795,9 @@ def _base_plate_design_biaxial_at(*, P_N, Mz_Nmm=0.0, My_Nmm=0.0, V_N=0.0, B_mm,
             out["checks"]["bearing_biaxial"] = _check(pressure + delta, rz["bearing"]["limit_MPa"],
                 clause="IS 800:2026 14.4.1", cite="sum of axial and biaxial bending pressures at the most compressed corner")
         else:
-            out["checks"]["biaxial_contact_review"] = _check(None, None, clause="IS 800:2026 14.4.1, 14.4.3.2",
-                cite="partial contact under biaxial bending", reason="a compatible biaxial contact and anchor solution is required")
+            _biaxial_partial_contact_2026(out, rz, ry if ay else None, a, P_N=P_N, Mz=Mz, My=My, B_mm=B_mm,
+                                          L_mm=L_mm, col_d_mm=col_d_mm, col_bf_mm=col_bf_mm, col_tf_mm=col_tf_mm,
+                                          kw=kw)
     if note:
         out["note"] = note
     oks = [c.get("ok") for c in out["checks"].values() if isinstance(c, dict)]
