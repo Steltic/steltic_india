@@ -6,13 +6,20 @@
 
 ### Export a saved India design for drawings and IFC
 
-After `design_and_report` or `design_units`, run
-`python -m steel_engine.openbim_handoff JOB PHYSICAL_DECLARATION.json`.
-The command writes `JOB/design/openbim_handoff.json` for [Steltic openBIM India](https://github.com/Steltic/steltic_openBIM_india).
-Use its metric physical handoff format for member occurrences, levels, dimensions, grades, orientations and connection parts.
+A finished single-unit PEB job writes `JOB/design/openbim_handoff.json` for [Steltic openBIM India](https://github.com/Steltic/steltic_openBIM_india)
+at the end of `design_and_report`. Deliver it with `steltic-openbim-india deliver-job JOB --output delivery`.
+The handoff is built from the job's own records (`steel_engine/openbim_physical.py`). Tapered members run between their scheduled end depths.
+Knees, canopy roots, apex joints, rafter splices and column bases carry their plates, bolts, anchors and holes from the native connection
+selections. Each connection lists the typed selection it was built from, with a JSON pointer into `design/cfg_snapshot.json`; the writer
+checks every pointer before publishing. Brace ends, X-brace crossings, gable post heads and simple shear ends are located and
+`delegated` to the fabricator with their native selections. To rebuild the handoff of a saved job, run `python -m steel_engine.openbim_handoff JOB`.
+
+For other jobs, write a physical declaration and run `python -m steel_engine.openbim_handoff JOB PHYSICAL_DECLARATION.json`.
+Use the metric physical handoff format for member occurrences, levels, dimensions, grades, orientations and connection parts.
 For a member taken directly from the analysis, set `"source_element": {"tag": 5}`. The exporter can fill its native section and endpoints.
 Include `unit` and the global `offset_mm` when a unit is displaced. A member formed by contiguous, collinear analysis segments
 can provide `source_elements`; each segment can name its original `source_profile` when the physical member is tapered.
+A member interrupted at a crossing is declared as pieces of one analysis element, each with `"piece_mm": [from, to]` measured from its first node; the pieces must cover the element.
 The writer checks the actual saved worklines and selected sections, fingerprints the native design artifacts, and forwards incomplete design statuses.
 Upload the sidecar to the India openBIM module or import the job directly in its local Hub interface.
 
