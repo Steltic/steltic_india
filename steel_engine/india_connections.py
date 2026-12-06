@@ -732,7 +732,22 @@ def anchor_points(a, B_mm, L_mm):
         k = n_row or int(a.get("n_tension") or 2)
         xs = [-(k - 1) * p_ / 2.0 + i * p_ for i in range(k)]
     per_side = max(n_tot // 2, 1)
-    return [(xs[k % len(xs)], sv * (f - (k // len(xs)) * p_)) for sv in (-1, 1) for k in range(per_side)]
+    side, row = [], 0
+    while len(side) < per_side:
+        v = f - row * p_
+        if row > 0 and v < p_ / 2.0:
+            break                       # an inner row would meet the other side's: the rest go into the outer row
+        side += [(x, v) for x in xs][:per_side - len(side)]
+        row += 1
+    outer = sorted(x for x, v in side if v == f)
+    while len(side) < per_side:
+        # the widest gap of the outer row (nearest the centre on a tie) takes the next anchor at its midpoint
+        # (Ex2 6 anchors at 2 a row: -p/2, 0, +p/2 -- the layout the R3 drawings carried)
+        gaps = [(outer[i + 1] - outer[i], -abs(outer[i + 1] + outer[i]), i) for i in range(len(outer) - 1)]
+        u = (outer[max(gaps)[2]] + outer[max(gaps)[2] + 1]) / 2.0 if gaps else outer[-1] + p_
+        outer = sorted(outer + [u])
+        side.append((u, f))
+    return [(u, sv * v) for sv in (-1, 1) for u, v in side]
 
 
 def _col_outline(col):
