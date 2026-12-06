@@ -1696,11 +1696,16 @@ class Builder:
         for n, mids in self.node_members.items():
             ending = sorted(m for m in mids if n in self.ends[m] and prio(m) <= 3 and (m, n) not in self.plated
                             and (m, n) not in self.stops)
+            # at a column the members framing into different faces are kept apart by the column itself; only
+            # members converging on the same side (a truss heel: chords at a small angle) are set back
+            at_column = any(prio(m) >= 4 for m in mids)
             for i, m in enumerate(ending):
                 for o in ending[i + 1:]:
                     um, uo = self.run(m, n), self.run(o, n)
                     if dot(um, uo) < -0.8 or dot(um, uo) > 0.9999:
                         continue                      # nearly collinear (a ridge: bisector fit), or coincident
+                    if at_column and dot(um, uo) < math.cos(math.radians(45.0)):
+                        continue
                     if any(y in f.get("receivers", ()) for x, y in ((m, o), (o, m))
                            for f in self.rows[x].get("end_fits", []) if f["end"] == (0 if self.ends[x][0] == n else 1)):
                         continue                      # already fitted to each other (an apex bisector)
