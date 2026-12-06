@@ -268,9 +268,9 @@ def export_handoff(job_root, declaration=None):
             if native_grade and selected_grade != native_grade:
                 raise ValueError(f"{row['id']}: grade disagrees with native {unit}/{tag} ({native_grade})")
         mapped.update(tags)
-        if len(tags)==1 and not row.get("end_profile"):
-            unit,tag=next(iter(tags))
-            native_name,_=views[unit][tag]
+        names={views[unit][tag][0] for unit,tag in tags}
+        if len(names)==1 and not row.get("end_profile"):
+            native_name=next(iter(names))
             token=(native_name,row["profile"])
             if native_name in catalogue and token not in verified:
                 _verify_section(row["profile"],catalogue[native_name],profiles)

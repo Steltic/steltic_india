@@ -626,7 +626,10 @@ def provenance_record(job_dir):
 _OVERRIDE_FIELDS = ("Kz", "Ky", "LLT_sag_mm", "LLT_hog_mm", "Lz_mm", "Ly_mm", "grade", "process",
                     "buckling_section", "c1", "tension_inputs", "angle_connection", "support_stiffeners",
                     "potential_plastic_hinge", "elongation_percent", "charpy_at_0c_J", "torsional_buckling",
-                    "corrugated_web", "web_type", "web_profile", "lateral_compression_deformation_verified")
+                    "corrugated_web", "web_type", "web_profile", "lateral_compression_deformation_verified",
+                    # IS 800:2026 Section 18 member inputs (contract/IS800_2026.md)
+                    "lateral_support_capacity_N", "splice", "clear_height_mm", "tack_spacing_mm", "element_r_min_mm",
+                    "tack_fastener", "bolts_in_middle_quarter", "rbs")
 
 
 def _is_tube(sec):
@@ -743,7 +746,9 @@ def _member_input_record(cfg, t, kind, sec, n1, n2, length, role):
             m["truss_chord"] = True
     for key in ("tension_inputs", "angle_connection", "support_stiffeners",
                 "potential_plastic_hinge", "elongation_percent", "charpy_at_0c_J", "torsional_buckling",
-                "corrugated_web", "web_type", "web_profile", "lateral_compression_deformation_verified"):
+                "corrugated_web", "web_type", "web_profile", "lateral_compression_deformation_verified",
+                "lateral_support_capacity_N", "splice", "clear_height_mm", "tack_spacing_mm", "element_r_min_mm",
+                "tack_fastener", "bolts_in_middle_quarter", "rbs"):
         if key in ov:
             m[key] = ov[key]
     return m
