@@ -396,10 +396,37 @@ class Builder:
             if dc is not None:
                 row["utilization"] = round(float(dc), 4)
             self.data["checks"].append(row)
-        n = 0
+        # the analysis model carries each girder span as a pinned strut on the column line at rail level: draw it as
+        # the girder it is, bound to that element and moved by the bracket eccentricity to the rail line (offset_mm)
+        wall = {0.0: ecc, ny * sy: -ecc}
+        native = []
+        for key, r in self.rows.items():
+            a, b = r["start"], r["end"]
+            if (r.get("profile") == lab and "source_element" in r and abs(a[1] - b[1]) < 1 and abs(a[2] - b[2]) < 1
+                    and abs(a[0] - b[0]) > 1 and abs(a[2] - top) < 1 and any(abs(a[1] - y) < 1 for y in wall)):
+                native.append(key)
+        for key in sorted(native, key=lambda k: (self.rows[k]["start"][1], min(self.rows[k]["start"][0], self.rows[k]["end"][0]))):
+            r = self.rows[key]
+            dy = next(v for y, v in wall.items() if abs(r["start"][1] - y) < 1)
+            off = [0.0, dy, -d / 2]
+            r.update(role="crane runway girder", start=r4(add(r["start"], off)), end=r4(add(r["end"], off)),
+                     description="Runway girder %s, simply supported on the column brackets (native element %s, "
+                                 "modelled on the column line as the crane-level strut)" % (lab, key))
+            r["source_element"]["offset_mm"] = off
+            if cid:
+                r["checks"] = list(r.get("checks", [])) + [cid]
+            # off the column line: not a member of the column-line joints, no end fit at the column
+            for n in self.ends.pop(key):
+                self.node_members[n].discard(key)
+        if native:
+            self.data["assumptions"].append(
+                "Crane runway girders %s (%s): the %d native girder spans (pinned crane-level struts on the column "
+                "lines in the analysis) are drawn on the rail line, %g mm from the column worklines, top of girder at "
+                "the native rail level %g mm (rail and its depth not modelled). The column brackets, rail clips and "
+                "stops are not in the native model and are not drawn." % (lab, cr.get("gantry_grade"), len(native), ecc, top))
+            return
         for side, y in (("L", ecc), ("R", ny * sy - ecc)):
             for i in range(nx):
-                n += 1
                 r = {"id": "RWG-%s%d" % (side, i + 1), "role": "crane runway girder", "profile": lab, "material": mat,
                      "start": r4([i * sx, y, top - d / 2]), "end": r4([(i + 1) * sx, y, top - d / 2]),
                      "description": "Runway girder %s, simply supported on the column bracket" % lab}
@@ -589,10 +616,23 @@ class Builder:
         t = unit(add(mul(unit(sub(r["end"], r["start"])), L), mul(side, h1 - h0)))
         return unit(sub(side, mul(t, dot(side, t))))
 
-    def column_stub(self, joint, col, n, nrm, plate, bolts, d_b, tf_col):
-        """The column continued above its top workline to the top of the knee end plate, as the built-up plates of
-        a PEB column (two flanges, web, cap) carrying the knee's upper bolt holes. Returns the parts and the number
-        of bolt holes in the stub flange."""
+    @staticmethod
+    def stub_cut(levels, rh):
+        """How far below the knee workline the column stops and its stub begins (mm, a multiple of 0.1), so that
+        no bolt hole (centres at levels along the column, radius rh) is split between the column and the stub."""
+        b = 0.0
+        while True:
+            split = [s for s in levels if s - rh < b + 0.5 and s + rh > b - 0.5]
+            if not split:
+                return round(-b, 1)
+            b = math.floor((min(s - rh for s in split) - 1.0) * 10.0) / 10.0
+
+    def column_stub(self, joint, col, n, nrm, plate, bolts, d_b, tf_col, cut=0.0):
+        """The column continued above its top to the top of the knee end plate, as the built-up plates of a PEB
+        column (two flanges, web, cap) carrying the knee's upper bolt holes. A prismatic column top is cut back by cut
+        below the workline where a bolt hole would otherwise straddle it (stub_cut) and the stub starts there; on a
+        tapered column such a hole is notched into the stub flange. Returns the parts and the number of bolt holes in
+        the stub flange."""
         a, b = self.ends[col]
         if n != b and n != a:
             return [], 0
@@ -623,38 +663,41 @@ class Builder:
         grade = self.rows[col]["material"]
         parts = []
         side = 1 if dot(nrm, Y) > 0 else -1
-        nb = notches = 0
+        nb = 0
         rh = hole_d(d_b) / 2.0
+        s0 = -cut                                          # the stub's bottom, at the column's (cut) top
         for sg, tag in ((side, "CF1"), (-side, "CF2")):
             inward = mul(self.depth_face_normal(col, mul(Y, sg)), -1)
-            e = unit(sub(P(top, sg * h(top), 0), P(0, sg * h(0), 0)))       # up the sloping face
+            e = unit(sub(P(top, sg * h(top), 0), P(s0, sg * h(s0), 0)))     # up the sloping face
             eu = dot(e, up)
-            bottom, holes = [P(0, sg * h(0), -bw / 2)], []
+            bottom, holes = [P(s0, sg * h(s0), -bw / 2)], []
             if sg == side:
                 centres = sorted((add(bo["start"], mul(nrm, tf_col + 0.8 * d_b)) for bo in bolts),
                                  key=lambda c: dot(sub(c, p0), X))           # on the column face plane
                 for c in centres:
                     s_ = dot(sub(c, p0), up)
-                    if s_ - rh > 0.05 and s_ + rh < top - 1.0:
+                    if s_ + rh >= top - 1.0:
+                        raise ValueError("%s: a bolt hole meets the column stub cap" % joint["id"])
+                    if s_ - rh > s0 + 0.05:
                         holes.append(ring(c, X, e, rh))
-                    elif s_ + rh > 0.05 and s_ + rh < top - 1.0:
-                        # a hole across the column top: a half-round notch in the stub flange's bottom edge
-                        t1 = math.asin(max(-1.0, min(1.0, -s_ / (rh * eu))))
+                    elif s_ + rh > s0 + 0.05:
+                        # a tapered column is not cut back (a shortened taper would not be the native one): a hole
+                        # across its top is a half-round notch in the stub flange's bottom edge
+                        t1 = math.asin(max(-1.0, min(1.0, (s0 - s_) / (rh * eu))))
                         t2 = math.pi - t1
                         bottom += [add(c, add(mul(X, rh * math.cos(th)), mul(e, rh * math.sin(th))))
                                    for th in (t2 - (t2 - t1) * i / 24 for i in range(25))]
-                        bottom[-25] = add(p0, add(mul(Y, sg * h(0)), mul(X, dot(sub(bottom[-25], p0), X))))
-                        bottom[-1] = add(p0, add(mul(Y, sg * h(0)), mul(X, dot(sub(bottom[-1], p0), X))))
-                        notches += 1
+                        bottom[-25] = P(s0, sg * h(s0), dot(sub(bottom[-25], p0), X))
+                        bottom[-1] = P(s0, sg * h(s0), dot(sub(bottom[-1], p0), X))
                 nb = len(holes)
-            corners = bottom + [P(0, sg * h(0), bw / 2), P(top, sg * h(top), bw / 2), P(top, sg * h(top), -bw / 2)]
+            corners = bottom + [P(s0, sg * h(s0), bw / 2), P(top, sg * h(top), bw / 2), P(top, sg * h(top), -bw / 2)]
             row = {"id": "%s-%s" % (joint["id"], tag), "kind": "plate", "material": grade,
                    "outline": oriented(corners, inward), "thickness_mm": tf}
             if holes:
                 row["openings"] = holes
             parts.append(row)
         tfy = tf * math.sqrt(1.0 + slope * slope)          # flange thickness along Y on a sloping face
-        web = [P(0, -(h(0) - tfy), -tw / 2), P(0, h(0) - tfy, -tw / 2), P(top, h(top) - tfy, -tw / 2),
+        web = [P(s0, -(h(s0) - tfy), -tw / 2), P(s0, h(s0) - tfy, -tw / 2), P(top, h(top) - tfy, -tw / 2),
                P(top, -(h(top) - tfy), -tw / 2)]
         parts.append({"id": "%s-CW" % joint["id"], "kind": "plate", "material": grade,
                       "outline": oriented(web, X), "thickness_mm": tw})
@@ -673,20 +716,27 @@ class Builder:
         tf_col = float(self.data["profiles"][self.rows[col]["profile"]]["dimensions_mm"]["tf"])
         d_b = float(ep["d_mm"])
         bolts, sel = self.bolts(joint, pts, nrm, tf_col + 0.8 * d_b, t + 0.8 * d_b, ep, ptr)
-        # holes in the column flange where the column is present (below its top at the knee workline)
+        # holes in the column flange where the column is present (below its top; a prismatic column is cut back below
+        # the knee workline where a bolt hole would otherwise straddle its top); the others are in the column stub
         up = mul(self.run(col, n), -1) if n in self.ends[col] else None
+        rh = hole_d(d_b) / 2.0
+        centres = [add(b_["start"], mul(nrm, tf_col + 0.8 * d_b)) for b_ in bolts]
+        cut = 0.0
+        if up is not None and not self.tapered(col):
+            cut = self.stub_cut([dot(sub(c, self.nodes[n]), up) for c in centres], rh)
+        if cut > 0:
+            cb = self.rows[col].setdefault("end_cutbacks_mm", [0.0, 0.0])
+            cb[self.ends[col].index(n)] = cut
         voids = self.rows[col].setdefault("member_voids", [])
         nb = 0
-        for b_ in bolts:
-            c = add(b_["start"], mul(nrm, tf_col + 0.8 * d_b))
-            if up is not None and dot(sub(c, self.nodes[n]), up) - hole_d(d_b) / 2.0 > -0.5:
+        for c in centres:
+            if up is not None and dot(sub(c, self.nodes[n]), up) - rh > -cut - 0.5:
                 continue                     # above the column top: the hole is in the column stub
-
             nb += 1
             voids.append({"id": "%s-H%d" % (joint["id"], nb), "connection": joint["id"], "kind": "bore",
                           "start": r4(add(c, mul(nrm, 1.0))), "end": r4(add(c, mul(nrm, -(tf_col + 1.0)))),
                           "diameter_mm": hole_d(d_b)})
-        stub, ns = self.column_stub(joint, col, n, nrm, plate, bolts, d_b, tf_col)
+        stub, ns = self.column_stub(joint, col, n, nrm, plate, bolts, d_b, tf_col, cut)
         joint["parts"] = [plate] + stub + bolts
         joint["selection"] = plate.pop("selection") + sel
         joint["detailing"] = "parts"
@@ -979,17 +1029,18 @@ class Builder:
         for j in self.data["connections"]:
             joint[int(j["id"].split("-")[-1])] = j["id"]
         prio = lambda m: self.PRIORITY.get(self.rows[m]["role"], 2)
-        nfit = ncut = 0
+        nfit = ncut = nweb = nround = 0
         for mid, (na, nb) in self.ends.items():
             row = self.rows[mid]
-            cuts = [0.0, 0.0]
+            base = list(row.get("end_cutbacks_mm") or [0.0, 0.0])     # a knee's column top may already be cut
+            cuts = list(base)
+            mine = prio(mid)
             for k, n in enumerate((na, nb)):
                 others = [o for o in self.node_members.get(n, ()) if o != mid]
                 if not others or n not in joint or (mid, n) in self.plated:
                     continue
                 p = self.nodes[n]
                 u = self.run(mid, n)
-                mine = prio(mid)
                 if (mid, n) in self.post_tops:
                     # u runs down the column from its top: the lowest end-plate corner sets the cut
                     low = max(dot(sub(q, p), u) for part in self.post_tops[(mid, n)].get("parts", [])
@@ -1002,6 +1053,12 @@ class Builder:
                     recv = [o for o in others if self.rows[o]["role"] == "rafter" and n not in self.ends[o]] or recv
                 if mine >= 3 and recv:
                     o = max(recv, key=prio)
+                    if self.circular(o) and not self.tapered(mid):
+                        # a round receiver has no flat face to stop at: cut back clear of it (the fin plate or cap
+                        # set-out is the fabricator's; a tapered member is not shortened, see knee)
+                        cuts[k] = self.clear_cut(mid, n, u, [o])
+                        nround += 1
+                        continue
                     _, X, Y = self.frame_of(o)
                     hy, hx, _ = self.half_at(o, n)
                     best = None
@@ -1011,6 +1068,10 @@ class Builder:
                             best = (h / abs(a), mul(F, math.copysign(1, a)), h, F is Y)
                     if best:
                         _, nrm, h, depth_face = best
+                        web = None if depth_face else self.web_face(mid, n, o, Y, hy)
+                        if web is not None:
+                            h = web                  # framing in from the flange tips: stop at the column web
+                            nweb += 1
                         pt = add(p, mul(nrm, h))
                         if depth_face and self.rows[o]["role"] == "column":
                             nrm = self.depth_face_normal(o, nrm)      # a tapered column's sloping flange
@@ -1031,28 +1092,61 @@ class Builder:
                         nfit += 1
                     continue
                 if mine <= 2 and recv:
-                    _, _, Rm = self.half_at(mid, n)
-                    c = 0.0
-                    for o in recv:
-                        _, X, Y = self.frame_of(o)
-                        hy, hx, _ = self.half_at(o, n)
-                        best = None
-                        for F, h in ((X, hx), (Y, hy)):
-                            a = abs(dot(u, F))
-                            if a > 1e-6:
-                                need = (h + Rm * math.sqrt(max(0.0, 1 - a * a))) / a
-                                best = need if best is None else min(best, need)
-                        c = max(c, best or 0.0)
-                    L = math.dist(row["start"], row["end"])
-                    cuts[k] = round(min(c + 1.0, 0.4 * L), 1)
-            if any(cuts):
+                    cuts[k] = self.clear_cut(mid, n, u, recv)
+            if cuts != base:
                 row["end_cutbacks_mm"] = cuts
-                ncut += 1
+                if mine <= 2:
+                    ncut += 1
         self.data["assumptions"].append(
             "Member ends: rafters stop at the far face of their end plates (knees, apex joints, splices, canopy roots); "
-            "%d further end fits stop rafters at gable columns and posts under the rafter; %d braces, struts and roof "
-            "braces are cut back clear of the members they frame into. The gusset and cleat set-out between them is "
-            "the fabricator's." % (nfit, ncut))
+            "%d further end fits stop rafters and roof beams at the columns they frame into (%d of them at the column "
+            "web, framing in between the flanges) and posts under the rafter; %d rafter ends at round columns and %d "
+            "braces, struts and roof braces are cut back clear of the members they frame into. The gusset, cleat and "
+            "fin plate set-out between them is the fabricator's." % (nfit, nweb, nround, ncut))
+
+    def clear_cut(self, mid, n, u, recv):
+        """Cutback (mm) that keeps the end of member mid at node n (u: from n into mid) clear of the section boxes
+        of the receivers, plus 1 mm, at most 0.4 of the member length."""
+        _, _, Rm = self.half_at(mid, n)
+        c = 0.0
+        for o in recv:
+            _, X, Y = self.frame_of(o)
+            hy, hx, _ = self.half_at(o, n)
+            best = None
+            for F, h in ((X, hx), (Y, hy)):
+                a = abs(dot(u, F))
+                if a > 1e-6:
+                    need = (h + Rm * math.sqrt(max(0.0, 1 - a * a))) / a
+                    best = need if best is None else min(best, need)
+            c = max(c, best or 0.0)
+        row = self.rows[mid]
+        return round(min(c + 1.0, 0.4 * math.dist(row["start"], row["end"])), 1)
+
+    def circular(self, mid):
+        label = self.rows[mid]["profile"]
+        p = self.data["profiles"].get(label)
+        if p:
+            return p.get("family") in ("CHS", "ROD")
+        return _sections().props(label)["section_type"] == "CHS"
+
+    def tapered(self, mid):
+        r = self.rows[mid]
+        return bool(r.get("end_profile")) and r["end_profile"] != r["profile"]
+
+    def web_face(self, mid, n, o, Yr, hy):
+        """Half the web thickness of I-section column o when member mid, framing into o's flange-tip side at node n,
+        fits between o's flanges there (it then stops at the web face, the cleat set-out being the fabricator's);
+        None otherwise."""
+        if self.rows[o]["role"] != "column":
+            return None
+        d = self.data["profiles"].get(self.rows[o]["profile"], {}).get("dimensions_mm", {})
+        if not d.get("tw") or not d.get("tf"):
+            return None
+        _, Xm, Ym = self.frame_of(mid)
+        hym, hxm, _ = self.half_at(mid, n)
+        if abs(dot(Ym, Yr)) * hym + abs(dot(Xm, Yr)) * hxm > hy - float(d["tf"]) - 1.0:
+            return None
+        return float(d["tw"]) / 2.0
 
     # ------------------------------------------------------------------ X-brace crossings
     BRACE_ROLES = ("brace", "roof brace")

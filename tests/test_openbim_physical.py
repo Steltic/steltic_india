@@ -103,6 +103,41 @@ def test_tapered_column_face_and_stub(handoff):
                 assert min(v["start"][2], v["end"][2]) - v["diameter_mm"] / 2 < top
 
 
+def test_stub_cut_keeps_bolt_holes_whole():
+    """A prismatic column top is lowered below any knee bolt hole that would straddle it (openbim_physical.stub_cut)."""
+    import openbim_physical as OP
+    cut = OP.Builder.stub_cut
+    rh = 11.0
+    assert cut([-200.0, 60.0], rh) == 0.0                  # every hole clear of the workline
+    assert cut([5.0, -120.0], rh) == 7.0                   # under the straddling hole, 1 mm clear
+    assert cut([5.0, -14.0], rh) == 26.0                   # the next row down straddles the lowered top too
+    for levels in ([5.0, -120.0], [5.0, -14.0], [0.0, -45.5, -91.0]):
+        c = cut(levels, rh)
+        assert c == round(c, 1) and all(s - rh > -c + 0.5 or s + rh < -c - 0.5 for s in levels)
+
+
+def test_beam_into_flange_tips_stops_at_the_column_web():
+    """A member framing into a column's flange-tip side stops at the web face when it fits between the flanges."""
+    import openbim_physical as OP
+    B = object.__new__(OP.Builder)
+    B.data = {"profiles": {"WI500X200X10X6": {"family": "I", "dimensions_mm": {"d": 500, "b": 200, "tf": 10, "tw": 6}},
+                           "WI300X150X8X5": {"family": "I", "dimensions_mm": {"d": 300, "b": 150, "tf": 8, "tw": 5}},
+                           "WI300X500X8X5": {"family": "I", "dimensions_mm": {"d": 300, "b": 500, "tf": 8, "tw": 5}},
+                           "CHS168.3X6": {"family": "CHS", "dimensions_mm": {"diameter": 168.3, "t": 6}}}}
+    B.nodes = {1: [0.0, 0.0, 6000.0]}
+    B.rows = {"C": {"role": "column", "start": [0, 0, 0], "end": [0, 0, 6000], "profile": "WI500X200X10X6",
+                    "ref_direction": [1, 0, 0]},
+              "B": {"role": "roof beam", "start": [0, 0, 6000], "end": [6000, 0, 6000], "profile": "WI300X150X8X5"},
+              "W": {"role": "roof beam", "start": [0, 0, 6000], "end": [6000, 0, 6000], "profile": "WI300X500X8X5"},
+              "R": {"role": "column", "start": [0, 0, 0], "end": [0, 0, 6000], "profile": "CHS168.3X6"}}
+    _, X, Y = B.frame_of("C")
+    hy, hx, _ = B.half_at("C", 1)
+    assert abs(OP.dot(X, [1, 0, 0])) == 1 and hy == 250 and hx == 100
+    assert B.web_face("B", 1, "C", Y, hy) == 3.0                      # 75 mm half width < 240 mm between flanges
+    assert B.web_face("W", 1, "C", Y, hy) is None                     # too wide: stays at the flange tips
+    assert B.circular("R") and not B.circular("C") and not B.tapered("C")
+
+
 def test_x_braces_cross_without_overlap(handoff):
     _, data = handoff
     crossings = _joints(data, "brace crossing")
