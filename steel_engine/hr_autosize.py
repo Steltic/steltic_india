@@ -641,7 +641,10 @@ def worker(run_dir):
 
 
 # =================================================================================================== evaluation
-REPORT_ONLY_WAIVERS = (r"grounding record not available \(report not built\)",)
+REPORT_ONLY_WAIVERS = (r"grounding record not available \(report not built\)",
+                       # the two permanent IS 800:2026 edition notes (peb_autosize.EDITION_2026_WAIVERS): never a size
+                       r"^Fourth-revision review is open",
+                       r"^14\.1\.2\.1 prints a plus under the radical")
 
 
 def evaluate_run(run_dir, waivers=()):
