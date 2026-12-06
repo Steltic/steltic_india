@@ -54,6 +54,15 @@ def _sections():
     return sections
 
 
+def _catalogue():
+    """The IS 808 / IS 1161 rolled catalogue the handoff verifies every native section against."""
+    try:
+        from openbim_handoff import _catalogue as cat
+    except ImportError:
+        from .openbim_handoff import _catalogue as cat
+    return cat()
+
+
 def viewer(job):
     text = (Path(job) / "viewer_3d.html").read_text(encoding="utf-8-sig")
     _, marker, tail = text.partition("const DATA = ")
@@ -139,7 +148,13 @@ class Builder:
         self.node_members = defaultdict(set)
         self.plated = set()           # (member id, node) ends stopped by an end plate (openBIM derives the fit)
         self.post_tops = {}           # (column id, node) -> splice joint the column stops under
+        self.stops = {}               # (member id, node) -> (point, inward, joint): rolled end-plate stops
         self.counts = defaultdict(int)
+        # a PEB job has stepped PEB members in its schedule; any other single-unit job is a rolled HR job
+        self.peb = any((r.get("peb_member") or "").strip() for r in self.sched.values())
+        self.cat = _catalogue()
+        if not self.peb and self.snap.get("custom_sections"):
+            _sections().register_custom_sections(self.snap)
 
     # ------------------------------------------------------------------ records
     def _grades(self):
@@ -168,14 +183,78 @@ class Builder:
             return label
         if dims is None:
             dims = wi_dims(label)
+        if dims is None and not self.peb:
+            if label in self.cat:
+                family, dims = self.cat[label]
+                dims = dict(dims)
+            else:
+                custom = self.custom_profile(label)
+                if custom:
+                    self.data["profiles"][label] = custom
+                    return label
         if dims is not None:
             self.data["profiles"][label] = {"family": family, "dimensions_mm": dims}
         return label
+
+    def custom_profile(self, label):
+        """Profile of a section the job registered itself (cfg custom sections): double angles as two L contours
+        back to back on the gusset gap, welded I and box sections from their plates."""
+        try:
+            s = _sections().props(label)
+        except Exception:
+            return None
+        typ = str(s.get("section_type") or "")
+        if typ == "double_angle":
+            g = float(s.get("gap_mm") or 0.0)
+            leg_d, leg_b, t = float(s["leg_connected_mm"]), float(s["leg_outstanding_mm"]), float(s["t_mm"])
+            # connected legs back to back against the gusset (local Y, in the truss plane), outstanding legs at the
+            # top (local X, across the truss plane)
+            top = leg_d / 2.0
+            right = [[g / 2, -top], [g / 2 + t, -top], [g / 2 + t, top - t], [g / 2 + leg_b, top - t],
+                     [g / 2 + leg_b, top], [g / 2, top]]
+            left = [[-x, y] for x, y in right][::-1]
+            return {"family": "POLYGON", "contours_mm": [left, right], "holes_mm": [[], []],
+                    "dimensions_mm": {"d": leg_d, "b": 2 * leg_b + g, "t": t, "gap": g},
+                    "description": "%s: two %s back to back on a %g mm gusset" % (label, s["component"], g)}
+        if typ.lower() == "box" and s.get("tf") and s.get("tw"):
+            return {"family": "RHS", "dimensions_mm": {"d": float(s["d"]), "b": float(s["bf"]),
+                                                       "tw": float(s["tw"]), "tf": float(s["tf"])}}
+        if s.get("tf") and s.get("tw") and s.get("bf") and str(s.get("Type")) == "WELDED_I":
+            return {"family": "I", "dimensions_mm": {"d": float(s["d"]), "b": float(s["bf"]),
+                                                     "tw": float(s["tw"]), "tf": float(s["tf"])}}
+        return None
+
+    def idims(self, label):
+        """d, b, tf, tw (mm) of an I or channel profile: declared, welded label, or the native section table."""
+        d = (self.data["profiles"].get(label) or {}).get("dimensions_mm") or {}
+        if d.get("d") and d.get("tf") and d.get("tw"):
+            return {"d": float(d["d"]), "b": float(d.get("b", d["d"])), "tf": float(d["tf"]), "tw": float(d["tw"])}
+        w = wi_dims(label)
+        if w:
+            return w
+        s = _sections().props(label)
+        return {"d": float(s["d"]), "b": float(s.get("bf") or s["d"]), "tf": float(s.get("tf") or 0.0),
+                "tw": float(s.get("tw") or 0.0)}
+
+    def spec(self, kind, section, role=None):
+        """(key, spec) of cfg['connections'][kind] for a section, in the engine's lookup order
+        (india_connection_design.spec_for)."""
+        specs = (self.snap.get("connections") or {}).get(kind) or {}
+        for key in ("%s:%s" % (role, section), section, role, "default"):
+            if key in specs and isinstance(specs[key], dict):
+                return key, specs[key]
+        return None, None
 
     # ------------------------------------------------------------------ members
     def role(self, e):
         r = e.get("role") or e.get("type")
         sec = e["sec"]
+        if not self.peb:
+            if e["type"] == "column":
+                return "column"
+            if e["type"] == "brace" or r == "brace":
+                return "brace"
+            return "beam"
         if e["type"] == "column":
             return "column"
         if e["type"] == "brace" or r == "brace":
@@ -205,6 +284,8 @@ class Builder:
 
     def members(self):
         self.el = {int(e["tag"]): e for e in self.v["elements"]}
+        if not self.peb:
+            return self.members_rolled()
         groups = defaultdict(list)
         for t, e in self.el.items():
             pm = (self.sched.get(t) or {}).get("peb_member") or ""
@@ -264,6 +345,110 @@ class Builder:
             for n in self.el[t]["n"]:
                 self.node_members[n].add(key)
 
+    def end_rel(self, t, n):
+        """'pinned' or 'fixed' at node n of beam element t (viewer rel 'start-end'), None when not recorded."""
+        e = self.el[t]
+        rel = str(e.get("rel") or "")
+        if "-" not in rel:
+            return None
+        a, b = rel.split("-", 1)
+        return a if e["n"][0] == n else b
+
+    def members_rolled(self):
+        """A rolled job: collinear analysis elements of one section and role become one physical member -- columns
+        through every storey node, beams through nodes without a column or a release, one brace of an X pair
+        through its crossing node. Section changes and the other joints end the members."""
+        at = defaultdict(list)
+        for t, e in self.el.items():
+            for n in (e["n"][0], e["n"][-1]):
+                at[n].append(t)
+        into = lambda t, n: unit(sub(self.nodes[self.el[t]["n"][-1] if self.el[t]["n"][0] == n else self.el[t]["n"][0]],
+                                     self.nodes[n]))
+        link = {}
+        for n, ts in at.items():
+            ts = sorted(ts)
+            has_col = any(self.el[t]["type"] == "column" for t in ts)
+            pairs = []
+            for i, a in enumerate(ts):
+                for b in ts[i + 1:]:
+                    ea, eb = self.el[a], self.el[b]
+                    if ea["sec"] != eb["sec"] or ea["type"] != eb["type"] or ea.get("role") != eb.get("role"):
+                        continue
+                    if dot(into(a, n), into(b, n)) > -0.9999:
+                        continue
+                    if ea["type"] == "column" and ea.get("wd") != eb.get("wd"):
+                        continue
+                    if ea["type"] != "column" and (has_col or "pinned" in (self.end_rel(a, n), self.end_rel(b, n))):
+                        continue
+                    pairs.append((a, b))
+            cols = [p for p in pairs if self.el[p[0]]["type"] == "column"]
+            rest = [p for p in pairs if self.el[p[0]]["type"] != "column"]
+            # one member continues through a node: the deepest section, then the lowest tag
+            rest.sort(key=lambda p: (-self.idims(self.el[p[0]]["sec"])["d"] if self.el[p[0]]["type"] == "beam" else 0, p))
+            for a, b in cols + rest[:1]:
+                link[(a, n)], link[(b, n)] = b, a
+        seen = set()
+        for t in sorted(self.el):
+            if t in seen:
+                continue
+            seen.add(t)
+            e = self.el[t]
+
+            def walk(t0, n):
+                out = []
+                while (t0, n) in link and link[(t0, n)] not in seen:
+                    t1 = link[(t0, n)]
+                    seen.add(t1)
+                    e1 = self.el[t1]
+                    n = e1["n"][-1] if e1["n"][0] == n else e1["n"][0]
+                    out.append((t1, n))
+                    t0 = t1
+                return out, n
+
+            back, na = walk(t, e["n"][0])
+            fwd, nb = walk(t, e["n"][-1])
+            order = [x for x, _ in reversed(back)] + [t] + [x for x, _ in fwd]
+            self.add_rolled(order, na, nb)
+
+    def add_rolled(self, order, na, nb):
+        e0 = self.el[order[0]]
+        key = "E%d" % min(order)
+        role = self.role(e0)
+        sec = e0["sec"]
+        grades = {self.grade.get((self.el[t].get("role") or self.el[t]["type"], sec)) for t in order} - {None}
+        if len(grades) > 1:
+            raise ValueError("%s: several native grades %s" % (key, grades))
+        grade = next(iter(grades)) if grades else self.snap.get("steel_grade", "E250")
+        a, b = self.nodes[na], self.nodes[nb]
+        if e0["type"] == "column" and a[2] > b[2]:
+            na, nb, a, b = nb, na, b, a                  # columns run upwards
+        row = {"id": key, "role": role, "material": self.material(grade), "start": r4(a), "end": r4(b),
+               "profile": self.profile(sec)}
+        if len(order) == 1:
+            row["source_element"] = {"unit": "Main", "tag": order[0], "source_profile": sec}
+        else:
+            row["source_elements"] = [{"unit": "Main", "tag": t, "source_profile": sec} for t in order]
+            row["description"] = "%s %s, continuous over %d analysis elements" % (role, sec, len(order))
+        if e0["type"] == "column" and e0.get("wd") == "X":
+            row["ref_direction"] = [0, 1, 0]
+        if e0["type"] == "column" and e0.get("wd") == "Y":
+            row["ref_direction"] = [1, 0, 0]
+        if role == "brace" and "perpendicular" in str(self.snap.get("brace_orientation") or "")                 and (self.data["profiles"].get(sec) or {}).get("family") == "I":
+            u = unit(sub(b, a))
+            nrm = cross(u, [0.0, 0.0, 1.0])
+            if math.sqrt(dot(nrm, nrm)) > 1e-6:
+                row["ref_direction"] = r4(cross(unit(nrm), u))      # web normal to the frame plane
+        checks = self.member_checks(order)
+        if checks:
+            row["checks"] = checks
+        self.data["members"].append(row)
+        self.rows[key] = row
+        self.ends[key] = (na, nb)
+        for t in order:
+            self.member_of[t] = key
+            for n in self.el[t]["n"]:
+                self.node_members[n].add(key)
+
     def member_checks(self, order):
         keys = {(self.el[t].get("role") or self.el[t]["type"], self.el[t]["sec"]) for t in order}
         return [self.cmap[k] for k in sorted(keys, key=str) if k in self.cmap]
@@ -306,6 +491,8 @@ class Builder:
 
     # ------------------------------------------------------------------ secondaries (by others, positioned)
     def secondaries(self):
+        if not self.peb and not self.snap.get("peb_secondary"):
+            return
         sec = {s["kind"]: s["section"] for s in self.snap.get("peb_secondary") or [] if s.get("kind") in ("purlin", "girt")}
         fb = self.snap.get("flange_braces") or {}
         planes = self.snap.get("roof_planes") or []
@@ -377,13 +564,14 @@ class Builder:
     def runway(self):
         """Crane runway girders from the native crane record (design: calc_package gantry_girder)."""
         cr = self.snap.get("crane") or {}
-        if not cr.get("gantry_section") or cr.get("span_axis", "Y") != "Y" or not wi_dims(cr["gantry_section"]):
+        if not cr.get("gantry_section") or cr.get("span_axis", "Y") != "Y" or (self.peb and not wi_dims(cr["gantry_section"])):
             return
         lab = cr["gantry_section"]
         self.profile(lab)
-        d = wi_dims(lab)["d"]
+        d = self.idims(lab)["d"]
         mat = self.material(cr.get("gantry_grade") or "E250 B0")
-        nx, ny, sx, sy = int(self.snap["NX"]), int(self.snap["NY"]), float(self.snap["SX"]), float(self.snap["SY"])
+        xs_, ys_ = self.grid_coords()
+        nx, ny, sx, sy = len(xs_) - 1, len(ys_) - 1, xs_[1] - xs_[0], ys_[1] - ys_[0]
         ecc, top = float(cr.get("bracket_eccentricity_mm") or 750.0), float(cr["rail_height_mm"])
         g = self.calc.get("gantry_girder") or {}
         cid = None
@@ -398,7 +586,7 @@ class Builder:
             self.data["checks"].append(row)
         # the analysis model carries each girder span as a pinned strut on the column line at rail level: draw it as
         # the girder it is, bound to that element and moved by the bracket eccentricity to the rail line (offset_mm)
-        wall = {0.0: ecc, ny * sy: -ecc}
+        wall = {ys_[0]: ecc, ys_[-1]: -ecc}
         native = []
         for key, r in self.rows.items():
             a, b = r["start"], r["end"]
@@ -486,6 +674,10 @@ class Builder:
         u = unit(sub(r["end"], r["start"]))
         if abs(u[2]) > 0.999:
             X = r.get("ref_direction") or [1, 0, 0]
+        elif r.get("ref_direction") and not self.peb:
+            ref = r["ref_direction"]
+            X = unit(sub(ref, mul(u, dot(ref, u))))
+            return u, X, cross(u, X)                 # as openBIM's geometry.frame places it
         else:
             X = unit([-u[1], u[0], 0.0])
         Y = cross(u, X)
@@ -535,7 +727,7 @@ class Builder:
         ep = spec["end_plate"]
         t = float(ep["t_plate_mm"])
         d_b = float(ep["d_mm"])
-        b_plate = float(spec.get("plate_b_mm") or (wi_dims(self.face_profile(mid, n)) or {}).get("b", 200.0) + 50.0)
+        b_plate = float(spec.get("plate_b_mm") or self.idims(self.face_profile(mid, n))["b"] + 50.0)
         gauge = float(spec.get("gauge_mm") or (120.0 if d_b >= 30 else 110.0))
         u, X, Y = self.frame_of(mid)
         p = self.nodes[n]
@@ -545,7 +737,7 @@ class Builder:
         e = unit(sub(Y, mul(nrm, dot(Y, nrm))))
         w = unit(cross(nrm, e))
         k = dot(Y, e)                       # perpendicular offset s sits at s / k along the plate
-        fd = wi_dims(self.face_profile(mid, n))
+        fd = self.idims(self.face_profile(mid, n))
         dface = fd["d"]
         offs = self.row_offsets(ep, bool(spec.get("symmetric")), fd["d"] - fd["tf"])
         lo = min(-dface / 2.0, min(offs) - EP_EDGE_MM) / k
@@ -792,8 +984,12 @@ class Builder:
                 continue
             n1 = e["n"][0]
             c = self.nodes[n1]
-            key = e["sec"] if e["sec"] in bases else "default"
-            spec = bases.get(key) or {}
+            if self.peb:
+                key = e["sec"] if e["sec"] in bases else "default"
+                spec = bases.get(key) or {}
+            else:
+                key, spec = self.spec("column_base", e["sec"], e.get("role"))
+                spec = spec or {}
             mid = self.member_of[t]
             joint = {"id": "BASE-%d" % n1, "type": "column base", "at": r4(c), "members": [mid],
                      "level": "EL-0", "unit": "Main"}
@@ -807,6 +1003,8 @@ class Builder:
             joint["description"] = self.base_text(spec, supports[n1])
             self.data["connections"].append(joint)
             done.add(n1)
+        if not self.peb:
+            return self.connections_rolled(conn, done)
         # splice records of the engine: node -> (spec key, record)
         splices = {}
         for cid, rec in self.conn_checks.values():
@@ -914,6 +1112,315 @@ class Builder:
                 joint["description"] = " ".join(desc) + (" " + joint["description"] if joint.get("description") else "")
             self.data["connections"].append(joint)
 
+    # ------------------------------------------------------------------ rolled (non-PEB) joints
+    BEAM_ROLES = ("beam",)
+
+    def face(self, mid, n, o):
+        """Where member mid, ending at node n, stops against member o (the fits rule): (distance along mid's axis
+        from the node, face normal into mid, distance of the face from the node, depth_face, web_face)."""
+        u = self.run(mid, n)
+        _, X, Y = self.frame_of(o)
+        hy, hx, _ = self.half_at(o, n)
+        best = None
+        for F, h in ((X, hx), (Y, hy)):
+            a = dot(u, F)
+            if abs(a) > 1e-6 and (best is None or h / abs(a) < best[0]):
+                best = (h / abs(a), mul(F, math.copysign(1, a)), h, F is Y, abs(a))
+        dist, nrm, h, depth_face, a = best
+        web = None if depth_face else self.web_face(mid, n, o, Y, hy)
+        if web is not None:
+            dist, h = web / a, web
+        return dist, nrm, h, depth_face, web is not None
+
+    def plate_row(self, pid, corners, normal, t, grade, openings=None):
+        """A plate part: corners (any order around the outline) re-ordered so that the outline's right-hand normal
+        is the extrusion direction."""
+        if dot(cross(sub(corners[1], corners[0]), sub(corners[2], corners[1])), normal) < 0:
+            corners = corners[::-1]
+        row = {"id": pid, "kind": "plate", "material": self.material(grade), "outline": [r4(c) for c in corners],
+               "thickness_mm": float(t)}
+        if openings:
+            row["openings"] = openings
+        return row
+
+    def fin_plate(self, joint, b, recv, n, sp, ptr, pre, parts, sel):
+        """Single fin plate welded to the receiver (column flange or web, or the web of a girder), bolted to the beam
+        web: the plate, its bolts, the holes in the plate and the bores in the beam web. False when the declared plate
+        does not fit the beam or receiver web."""
+        bo = sp.get("bolts") or {}
+        t, nb_ = float(sp["t_plate_mm"]), int(bo["n_bolts"])
+        d_b = float(bo["d_mm"])
+        e_ = float(bo.get("e_mm") or 1.5 * hole_d(d_b))
+        p_ = float(bo.get("p_mm") or 2.5 * d_b)
+        h = float(sp.get("h_plate_mm") or (nb_ - 1) * p_ + 2 * e_)
+        bd = self.idims(self.rows[b]["profile"])
+        if h > bd["d"] - 2 * bd["tf"] - 10.0 or (nb_ - 1) * p_ + 2 * e_ > h + 0.5:
+            return False
+        u = self.run(b, n)
+        _, Xb, Yb = self.frame_of(b)
+        stop, _, _, _, webf = self.face(b, n, recv)
+        if self.rows[recv]["role"] == "column":
+            root = stop                                      # welded to the face the beam stops at
+            if webf:                                         # ... or to the column web, past the root fillets
+                _, Xc, _ = self.frame_of(recv)
+                root = (self.idims(self.rows[recv]["profile"])["tw"] / 2.0) / max(abs(dot(u, Xc)), 1e-6)
+        else:
+            rd = self.idims(self.rows[recv]["profile"])
+            if h > rd["d"] - 2 * rd["tf"] - 10.0:
+                return False
+            _, Xr, _ = self.frame_of(recv)
+            root = (rd["tw"] / 2.0) / max(abs(dot(u, Xr)), 1e-6)   # extended fin from the girder web
+        gap = 10.0
+        L = (stop - root) + gap + 2 * e_
+        xb = stop + gap + e_
+        p0 = self.nodes[n]
+        side = bd["tw"] / 2.0
+        P = lambda s_, y, x: add(p0, add(mul(u, s_), add(mul(Yb, y), mul(Xb, x))))
+        corners = [P(root, -h / 2, side), P(root + L, -h / 2, side), P(root + L, h / 2, side), P(root, h / 2, side)]
+        ys = [(i - (nb_ - 1) / 2.0) * p_ for i in range(nb_)]
+        centres = [P(xb, y, side) for y in ys]
+        pid = pre + "-FP"
+        grade = sp.get("plate_grade") or "E250"
+        plate = self.plate_row(pid, corners, Xb, t, grade, [ring(c, u, Yb, hole_d(d_b) / 2.0) for c in centres])
+        mat = self.bolt_material(bo.get("grade", "8.8"), sp.get("bolt_type") or "HSFG")
+        bolts = [{"id": "%s-B%d" % (pre, i), "kind": "bolt", "material": mat, "diameter_mm": d_b,
+                  "start": r4(add(c, mul(Xb, -(bd["tw"] + 0.8 * d_b)))), "end": r4(add(c, mul(Xb, t + 0.8 * d_b)))}
+                 for i, c in enumerate(centres, 1)]
+        voids = self.rows[b].setdefault("member_voids", [])
+        for i, c in enumerate(centres, 1):
+            voids.append({"id": "%s-H%d" % (pre, i), "connection": joint["id"], "kind": "bore",
+                          "start": r4(add(c, mul(Xb, 1.0))), "end": r4(add(c, mul(Xb, -(bd["tw"] + 1.0)))),
+                          "diameter_mm": hole_d(d_b)})
+        parts += [plate] + bolts
+        ids = [x["id"] for x in bolts]
+        sel += [{"role": "fin plate", "field": "thickness_mm", "value": t, "unit": "mm", "source": ptr + "/t_plate_mm",
+                 "parts": [pid]},
+                {"role": "fin plate", "field": "height_mm", "value": h, "unit": "mm", "source": ptr + "/h_plate_mm",
+                 "parts": [pid]},
+                {"role": "bolt", "field": "count", "value": nb_, "unit": "count", "source": ptr + "/bolts/n_bolts",
+                 "parts": ids},
+                {"role": "bolt", "field": "diameter_mm", "value": d_b, "unit": "mm", "source": ptr + "/bolts/d_mm",
+                 "parts": ids},
+                {"role": "bolt", "field": "grade", "value": str(bo.get("grade", "8.8")), "unit": "enum",
+                 "source": ptr + "/bolts/grade", "parts": ids}]
+        self.counts["fin plate"] += 1
+        return True
+
+    def cover_plates(self, joint, b, col, n, sp, ptr, pre, parts, sel):
+        """Welded cover-plate moment joint: one cover plate on each beam flange from the column face (CJP flange
+        welds and the fillet welds are in the native record, not modelled)."""
+        cp = sp["cover_plate"]
+        t, w = float(cp["plate_t_mm"]), float(cp.get("plate_b_mm") or self.idims(self.rows[b]["profile"])["b"])
+        L = float((cp.get("weld") or {}).get("length_mm") or 2.0 * w)
+        bd = self.idims(self.rows[b]["profile"])
+        u = self.run(b, n)
+        _, Xb, Yb = self.frame_of(b)
+        stop = self.face(b, n, col)[0]
+        L = min(L, 0.4 * math.dist(self.rows[b]["start"], self.rows[b]["end"]))
+        p0 = self.nodes[n]
+        P = lambda s_, y, x: add(p0, add(mul(u, s_), add(mul(Yb, y), mul(Xb, x))))
+        grade = sp.get("plate_grade") or "E250"
+        ids = []
+        for sg, tag in ((1, "CPT"), (-1, "CPB")):
+            y = sg * bd["d"] / 2.0
+            corners = [P(stop, y, -w / 2), P(stop + L, y, -w / 2), P(stop + L, y, w / 2), P(stop, y, w / 2)]
+            parts.append(self.plate_row("%s-%s" % (pre, tag), corners, mul(Yb, sg), t, grade))
+            ids.append("%s-%s" % (pre, tag))
+        sel += [{"role": "cover plate", "field": "thickness_mm", "value": t, "unit": "mm",
+                 "source": ptr + "/cover_plate/plate_t_mm", "parts": ids},
+                {"role": "cover plate", "field": "width_mm", "value": w, "unit": "mm",
+                 "source": ptr + "/cover_plate/plate_b_mm", "parts": ids}]
+        return bd["d"] / 2.0 + t
+
+    def continuity_plates(self, joint, col, n, levels, t, ptr, pre, parts, sel, done):
+        """Pairs of horizontal continuity plates between the column flanges, either side of the web, at the beam
+        flange levels (snipes clear of the root radius)."""
+        cd = self.idims(self.rows[col]["profile"])
+        r = float(((self.data["profiles"].get(self.rows[col]["profile"]) or {}).get("dimensions_mm") or {}).get("r") or 0.0)
+        u, X, Y = self.frame_of(col)
+        p0 = self.nodes[n]
+        hi = cd["d"] / 2.0 - cd["tf"]
+        x0, x1 = cd["tw"] / 2.0, cd["b"] / 2.0 - 1.0
+        c = r + 5.0
+        ids = []
+        for z in levels:
+            if any(abs(z - z0) < t for z0 in done):
+                continue
+            done.append(z)
+            for sg in (1, -1):
+                Q = lambda x, y: add(p0, add(mul(u, z - t / 2.0), add(mul(X, sg * x), mul(Y, y))))
+                corners = [Q(x0, -hi + c), Q(x0 + c, -hi), Q(x1, -hi), Q(x1, hi), Q(x0 + c, hi), Q(x0, hi - c)]
+                pid = "%s-CT%d" % (pre, len(ids) + 1)
+                parts.append(self.plate_row(pid, corners, u, t, "E250"))
+                ids.append(pid)
+        if ids:
+            sel.append({"role": "continuity plate", "field": "thickness_mm", "value": t, "unit": "mm",
+                        "source": ptr + "/continuity_plate_t_mm", "parts": ids})
+
+    def column_cap(self, joint, col, n, top, parts):
+        """A column ending at a joint whose beams reach above its top workline continues to the top of the beams (or
+        their cover plates) as the column section built from plates, with a cap plate (column_stub)."""
+        if (col, n) in self.capped or n not in self.ends[col]:
+            return
+        up = mul(self.run(col, n), -1)
+        if up[2] < 0.9 or any(o != col and self.rows[o]["role"] == "column" for o in self.node_members[n]):
+            return
+        self.capped.add((col, n))
+        pseudo = {"outline": [add(self.nodes[n], mul(up, top + self.idims(self.rows[col]["profile"])["tf"]))]}
+        stub, _ = self.column_stub(joint, col, n, mul(self.frame_of(col)[2], 1), pseudo, [], 20.0,
+                                   self.idims(self.rows[col]["profile"])["tf"])
+        for q in stub:
+            q["id"] = q["id"].replace(joint["id"], joint["id"] + "-" + col, 1)
+        parts += stub
+        if stub:
+            self.counts["column stub"] += 1
+
+    def connections_rolled(self, conn, done):
+        """Joints of a rolled job, one per analysis node: moment joints (cfg['connections']['beam_column']: welded
+        cover plates or bolted end plates) and fin-plate shear ends (['beam_shear']) with their parts; column
+        splices, brace ends and the rest located with their native records (delegated)."""
+        self.capped = set()
+        for n, mids in sorted(self.node_members.items()):
+            if n in done or len(mids) < 2:
+                continue
+            mids = sorted(mids)
+            role = lambda m: self.rows[m]["role"]
+            cols = [m for m in mids if role(m) == "column"]
+            beams = [m for m in mids if role(m) in self.BEAM_ROLES]
+            b_end = [m for m in beams if n in self.ends[m]]
+            b_thru = [m for m in beams if n not in self.ends[m]]
+            braces = [m for m in mids if role(m) in self.BRACE_ROLES]
+            others = [m for m in mids if m not in braces]
+            c = self.nodes[n]
+            joint = {"id": "J-%d" % n, "at": r4(c), "members": others or mids, "unit": "Main"}
+            parts, sel, desc, checks, kinds = [], [], [], [], set()
+            recv_beam = max(b_thru, key=lambda m: self.idims(self.rows[m]["profile"])["d"]) if b_thru else None
+            tops, levels = [], defaultdict(list)
+            for b in b_end:
+                el_tag = next(t for t in self.el if self.member_of.get(t) == b and n in self.el[t]["n"])
+                erole = self.el[el_tag].get("role") or "beam"
+                sec = self.rows[b]["profile"]
+                pre = "%s-%s" % (joint["id"], b)
+                bd = self.idims(sec)
+                recv = None
+                if cols:
+                    recv = max(cols, key=lambda m: self.face(b, n, m)[0])      # the larger column at a splice
+                elif recv_beam:
+                    recv = recv_beam
+                if recv is None:
+                    continue
+                if cols and self.end_rel(el_tag, n) == "fixed":
+                    key, sp = self.spec("beam_column", sec, "beam")
+                    ptr = "/connections/beam_column/%s" % key
+                    ck = self.conn_checks.get("conn-%s-%s" % (erole, sec))
+                    if ck:
+                        checks.append(ck[0])
+                    if sp and (sp.get("end_plate") or {}).get("rows") and recv in cols:
+                        sub_ = {"id": pre}
+                        self.knee(sub_, recv, b, n, sp, ptr, "moment end plate")
+                        self.plated.discard((b, n))
+                        F, nrm = self.column_face(recv, b, n)
+                        t_ep = float(sp["end_plate"]["t_plate_mm"])
+                        self.stops[(b, n)] = (add(F, mul(nrm, t_ep)), nrm, joint["id"])
+                        parts += sub_["parts"]
+                        sel += sub_["selection"]
+                        kinds.add("moment connection")
+                        desc.append("%s: bolted end-plate moment joint (%s)." % (b, sec))
+                        top = max(dot(sub(q, c), [0, 0, 1]) for q in sub_["parts"][0]["outline"])
+                        tops.append((recv, top))
+                        continue
+                    if sp and sp.get("type") == "welded_cover_plate" and sp.get("cover_plate"):
+                        top = self.cover_plates(joint, b, recv, n, sp, ptr, pre, parts, sel)
+                        tops.append((recv, top))
+                        if isinstance(sp.get("shear"), dict) and sp["shear"].get("t_plate_mm"):
+                            self.fin_plate(joint, b, recv, n, sp["shear"], ptr + "/shear", pre, parts, sel)
+                        if sp.get("continuity_plates") and sp.get("continuity_plate_t_mm") and self.face(b, n, recv)[3]:
+                            levels[recv].append((float(sp["continuity_plate_t_mm"]), ptr,
+                                                 [bd["d"] / 2.0 - bd["tf"] / 2.0, -(bd["d"] / 2.0 - bd["tf"] / 2.0)]))
+                        kinds.add("moment connection")
+                        desc.append("%s: CJP-welded flanges with cover plates and a bolted fin plate (%s)%s." % (
+                            b, sp.get("cite") or "IS 800 12.10 / 12.11", "; panel-zone doubler %g mm per the native "
+                            "record (not modelled)" % float(sp["doubler_t_mm"]) if float(sp.get("doubler_t_mm") or 0) else ""))
+                        continue
+                    if sp:
+                        desc.append("%s: moment joint %s per the native record (set-out delegated)." % (b, sp.get("type") or ""))
+                        kinds.add("moment joint")
+                        continue
+                key, sp = self.spec("beam_shear", sec, "beam")
+                if sp and sp.get("t_plate_mm") and (sp.get("bolts") or {}).get("n_bolts"):
+                    ptr = "/connections/beam_shear/%s" % key
+                    if self.fin_plate(joint, b, recv, n, sp, ptr, pre, parts, sel):
+                        kinds.add("beam shear connection")
+                        ck = self.conn_checks.get("conn-%s-%s" % (erole, sec))
+                        if ck:
+                            checks.append(ck[0])
+                        if recv in cols:
+                            tops.append((recv, bd["d"] / 2.0))
+                        continue
+                desc.append("%s: shear end, set-out delegated." % b)
+            for col, lv in levels.items():
+                placed = []
+                for t, ptr, zs in lv:
+                    self.continuity_plates(joint, col, n, zs, t, ptr, joint["id"] + "-" + col, parts, sel, placed)
+            for col in cols:
+                tt = [top for cc, top in tops if cc == col]
+                if tt:
+                    self.column_cap(joint, col, n, max(tt), parts)
+            splice = len([m for m in cols if n in self.ends[m]]) == 2
+            if parts:
+                joint["type"] = "moment connection" if "moment connection" in kinds else "beam shear connection"
+                joint["parts"], joint["selection"], joint["detailing"] = parts, sel, "parts"
+                joint["parameters"] = {"parts": len(parts), "bolts": sum(1 for q in parts if q["kind"] == "bolt")}
+                self.counts[joint["type"]] += 1
+            elif b_end or (len(others) > 1 and not splice):
+                kind = ("moment joint" if "moment joint" in kinds else
+                        "beam splice" if len(b_end) >= 2 and not cols and not b_thru else
+                        "shear end" if b_end else "joint")
+                joint["type"] = kind
+                self.delegate_rolled(joint, kind, n, cols)
+            if desc:
+                joint["description"] = " ".join(desc) + (" " + joint["description"] if joint.get("description") else "")
+            if checks:
+                joint["checks"] = list(dict.fromkeys(checks))
+            if "type" in joint:
+                self.data["connections"].append(joint)
+            if splice:
+                sj = {"id": "JS-%d" % n, "type": "column splice", "at": r4(c), "members": cols, "unit": "Main"}
+                self.delegate_rolled(sj, "column splice", n, cols)
+                self.data["connections"].append(sj)
+            if braces:
+                bj = {"id": "JB-%d" % n, "type": "brace end", "at": r4(c), "members": mids, "unit": "Main"}
+                self.delegate(bj, "brace end", conn, mids, n)
+                bk = sorted({self.conn_checks[k][0] for k in self.conn_checks if k.startswith("conn-brace-")
+                             and any(self.rows[m]["profile"] in k for m in braces)})
+                if bk:
+                    bj["checks"] = bk
+                self.data["connections"].append(bj)
+
+    def delegate_rolled(self, joint, kind, n, cols):
+        joint["detailing"] = "delegated"
+        sel, note = [], ""
+        if kind == "column splice":
+            upper = max((m for m in cols if n in self.ends[m]), key=lambda m: self.nodes[self.ends[m][1]][2])
+            key, sp = self.spec("column_splice", self.rows[upper]["profile"], "column")
+            if sp and not sp.get("none"):
+                ptr = "/connections/column_splice/%s" % key
+                bo = sp.get("bolts") or {}
+                if bo.get("n_bolts"):
+                    sel += [{"role": "flange bolt", "field": "count", "value": int(bo["n_bolts"]), "unit": "count",
+                             "source": ptr + "/bolts/n_bolts"},
+                            {"role": "flange bolt", "field": "diameter_mm", "value": float(bo["d_mm"]), "unit": "mm",
+                             "source": ptr + "/bolts/d_mm"}]
+                note = "Column splice (%s) per the native column_splice record; plate set-out by the fabricator." % (
+                    sp.get("type") or "bolted")
+        elif kind == "beam splice":
+            note = "Beam joint between collinear or apex beam ends; set-out by the fabricator."
+        if sel:
+            joint["selection"] = sel
+        joint["description"] = (note + " " if note else "") + \
+            "Located joint: connection set-out by the fabricator (delegated in the design); the native checks apply."
+        self.counts["delegated"] += 1
+
     def delegate(self, joint, kind, conn, mids, n):
         """A joint located with its native records; the engine selects its components (if any) but not their
         fabrication set-out."""
@@ -981,6 +1488,13 @@ class Builder:
         dia = float(a.get("d_mm") or 24)
         pts = [(-p_ / 2, -f_), (p_ / 2, -f_), (-p_ / 2, f_), (p_ / 2, f_)] if n_ == 4 else \
             [(-p_ / 2 + k * p_ / max(n_ // 2 - 1, 1), s * f_) for s in (-1, 1) for k in range(max(n_ // 2, 1))]
+        if not self.peb and (a.get("x_mm") or a.get("n_per_row")):
+            # the engine's layout (india_connections._anchor_positions): x_mm, or n_per_row at pitch_mm centred, on
+            # the tension lines at +-f_mm; further rows of a side step inwards by the pitch
+            xs = [float(x) for x in a["x_mm"]] if a.get("x_mm") else \
+                [-(int(a["n_per_row"]) - 1) * p_ / 2.0 + i * p_ for i in range(int(a["n_per_row"]))]
+            per_side = max(n_ // 2, 1)
+            pts = [(xs[k % len(xs)], sgn * (f_ - (k // len(xs)) * p_)) for sgn in (-1, 1) for k in range(per_side)]
         pts = [(u, v) if wd == "Y" else (v, u) for u, v in pts]
         z = c[2] - t
         x0, y0 = c[0], c[1]
@@ -1018,16 +1532,19 @@ class Builder:
         self.counts["column base"] += 1
 
     # ------------------------------------------------------------------ physical ends
-    PRIORITY = {"column": 4, "rafter": 3, "canopy": 3, "roof beam": 3, "brace": 1}
+    PRIORITY = {"column": 4, "rafter": 3, "canopy": 3, "roof beam": 3, "beam": 3, "brace": 1}
 
     def fits(self):
         """Stop member ends at the members they frame into, so the placed steel does not overlap. Ends stopped by
         an end plate are left to openBIM (it fits the rafter to the far face of its plate). Otherwise rafters stop
         at the column flange and at the apex bisector, posts under the rafter; braces, struts and roof braces are cut
         back clear of the receiver's section box (end_cutbacks_mm)."""
-        joint = {}
+        joint, joint_of = {}, {}
         for j in self.data["connections"]:
-            joint[int(j["id"].split("-")[-1])] = j["id"]
+            n_ = int(j["id"].split("-")[-1])
+            joint[n_] = joint.get(n_) if not self.peb and n_ in joint else j["id"]
+            for m in j.get("members", []):
+                joint_of.setdefault((n_, m), j["id"])
         prio = lambda m: self.PRIORITY.get(self.rows[m]["role"], 2)
         nfit = ncut = nweb = nround = 0
         for mid, (na, nb) in self.ends.items():
@@ -1038,6 +1555,14 @@ class Builder:
             for k, n in enumerate((na, nb)):
                 others = [o for o in self.node_members.get(n, ()) if o != mid]
                 if not others or n not in joint or (mid, n) in self.plated:
+                    continue
+                jid = joint_of.get((n, mid), joint[n])
+                if (mid, n) in self.stops:
+                    pt, nrm, jid = self.stops[(mid, n)]
+                    row.setdefault("end_fits", []).append({
+                        "end": k, "connection": jid, "point_mm": r4(pt), "inward": [round(v, 6) for v in nrm],
+                        "receivers": [o for o in others if self.rows[o]["role"] == "column"][:1]})
+                    nfit += 1
                     continue
                 p = self.nodes[n]
                 u = self.run(mid, n)
@@ -1053,6 +1578,10 @@ class Builder:
                     recv = [o for o in others if self.rows[o]["role"] == "rafter" and n not in self.ends[o]] or recv
                 if mine >= 3 and recv:
                     o = max(recv, key=prio)
+                    if not self.peb:
+                        # at a column splice the end stops clear of the larger of the two columns
+                        top = [x for x in recv if prio(x) == prio(o)]
+                        o = max(top, key=lambda x: (self.face(mid, n, x)[0], x))
                     if self.circular(o) and not self.tapered(mid):
                         # a round receiver has no flat face to stop at: cut back clear of it (the fin plate or cap
                         # set-out is the fabricator's; a tapered member is not shortened, see knee)
@@ -1069,6 +1598,9 @@ class Builder:
                     if best:
                         _, nrm, h, depth_face = best
                         web = None if depth_face else self.web_face(mid, n, o, Y, hy)
+                        if web is not None and not self.peb and \
+                                not self.cope(mid, n, o, web / abs(dot(u, nrm)), joint_of.get((n, mid), joint[n])):
+                            web = None               # the cope would reach the beam's own fillet: stop at the tips
                         if web is not None:
                             h = web                  # framing in from the flange tips: stop at the column web
                             nweb += 1
@@ -1076,7 +1608,7 @@ class Builder:
                         if depth_face and self.rows[o]["role"] == "column":
                             nrm = self.depth_face_normal(o, nrm)      # a tapered column's sloping flange
                         row.setdefault("end_fits", []).append({
-                            "end": k, "connection": joint[n], "point_mm": r4(pt),
+                            "end": k, "connection": jid, "point_mm": r4(pt),
                             "inward": [round(v, 6) for v in nrm], "receivers": [o]})
                         nfit += 1
                     continue
@@ -1087,7 +1619,7 @@ class Builder:
                     if dot(u, v) > -0.9999:
                         nrm = unit(sub(u, v))
                         row.setdefault("end_fits", []).append({
-                            "end": k, "connection": joint[n], "point_mm": r4(p),
+                            "end": k, "connection": jid, "point_mm": r4(p),
                             "inward": [round(x, 6) for x in nrm], "receivers": [o]})
                         nfit += 1
                     continue
@@ -1147,6 +1679,41 @@ class Builder:
         if abs(dot(Ym, Yr)) * hym + abs(dot(Xm, Yr)) * hxm > hy - float(d["tf"]) - 1.0:
             return None
         return float(d["tw"]) / 2.0
+
+    def cope(self, mid, n, o, dist, jid):
+        """A rolled beam stopped at the web of rolled column o clears the column's root fillets: its flange tips are
+        coped (a slot void through the beam depth) over the fillet reach. False where the cope would reach the
+        beam's own web fillet."""
+        d = (self.data["profiles"].get(self.rows[o]["profile"]) or {}).get("dimensions_mm") or {}
+        r = float(d.get("r") or 0.0)
+        if not r:
+            return True
+        _, Xr, Yr = self.frame_of(o)
+        hy = self.half_at(o, n)[0]
+        u, Xm, Ym = self.frame_of(mid)
+        u = self.run(mid, n)
+        hym, hxm, _ = self.half_at(mid, n)
+        if abs(dot(Xm, Yr)) < 0.99:
+            return False
+        c0 = hy - float(d["tf"]) - r - 1.0                  # half the clear width between the fillets
+        if hxm <= c0:
+            return True
+        bm = (self.data["profiles"].get(self.rows[mid]["profile"]) or {}).get("dimensions_mm") or {}
+        if c0 < float(bm.get("tw") or 0.0) / 2.0 + float(bm.get("r") or 0.0) + 2.0:
+            return False
+        p0 = self.nodes[n]
+        P = lambda s_, x, y: add(p0, add(mul(u, s_), add(mul(Xm, x), mul(Ym, y))))
+        s0, s1 = dist - 1.0, dist + r + 2.0
+        voids = self.rows[mid].setdefault("member_voids", [])
+        for sg in (1, -1):
+            xa, xb = sg * c0, sg * (hxm + 1.0)
+            ring_ = [P(s0, xa, -hym - 1.0), P(s1, xa, -hym - 1.0), P(s1, xb, -hym - 1.0), P(s0, xb, -hym - 1.0)]
+            if dot(cross(sub(ring_[1], ring_[0]), sub(ring_[2], ring_[1])), Ym) < 0:
+                ring_ = ring_[::-1]
+            voids.append({"id": "%s-%s-COPE%d" % (jid, mid, 1 if sg > 0 else 2), "connection": jid, "kind": "slot",
+                          "outline": [r4(q) for q in ring_], "thickness_mm": round(2 * hym + 2.0, 3)})
+        self.counts["cope"] += 1
+        return True
 
     # ------------------------------------------------------------------ X-brace crossings
     BRACE_ROLES = ("brace", "roof brace")
@@ -1235,14 +1802,27 @@ class Builder:
                                          % (row["source"], row["value"]))
 
     # ------------------------------------------------------------------ frame
-    def frame(self):
+    def grid_coords(self):
+        xs, ys = self.snap.get("xcoords"), self.snap.get("ycoords")
+        if xs and ys:
+            return [float(v) for v in xs], [float(v) for v in ys]
         nx, ny, sx, sy = int(self.snap["NX"]), int(self.snap["NY"]), float(self.snap["SX"]), float(self.snap["SY"])
-        self.data["grids"] = {"x": [{"id": str(i + 1), "coordinate_mm": i * sx} for i in range(nx + 1)],
-                              "y": [{"id": chr(ord("A") + j), "coordinate_mm": j * sy} for j in range(ny + 1)]}
+        return [i * sx for i in range(nx + 1)], [j * sy for j in range(ny + 1)]
+
+    def frame(self):
+        xs, ys = self.grid_coords()
+        self.data["grids"] = {"x": [{"id": str(i + 1), "coordinate_mm": x} for i, x in enumerate(xs)],
+                              "y": [{"id": chr(ord("A") + j), "coordinate_mm": y} for j, y in enumerate(ys)]}
         zs = sorted({round(p[2], 1) for p in self.nodes.values()})
-        eave = float(self.snap["heights"][0]) if self.snap.get("heights") else max(zs)
-        levels = [0.0, eave]
-        self.data["levels"] = [{"id": "EL-0", "elevation_mm": 0.0}, {"id": "EL-%g" % eave, "elevation_mm": eave}]
+        if self.peb:
+            eave = float(self.snap["heights"][0]) if self.snap.get("heights") else max(zs)
+            levels = [0.0, eave]
+        else:
+            levels, z = [0.0], 0.0
+            for h in self.snap.get("heights") or [max(zs)]:
+                z += float(h)
+                levels.append(round(z, 1))
+        self.data["levels"] = [{"id": "EL-%g" % h, "elevation_mm": h} for h in levels]
         for r in self.data["members"]:
             z = min(r["start"][2], r["end"][2])
             r["level"] = "EL-%g" % max(h for h in levels if h <= z + 0.1) if z >= -0.1 else "EL-0"
@@ -1275,6 +1855,24 @@ class Builder:
             self.data["assumptions"].append("Re-detail items (connection bolt groups the sizer does not design; "
                                             "the fabricator adds or enlarges bolts, members unchanged): " + "; ".join(self.redetail))
         c = self.counts
+        if not self.peb:
+            self.data["assumptions"] += [
+                "Physical members follow the native analysis worklines; collinear analysis elements of one section are "
+                "one physical member (columns continuous through the storey nodes, beams between their supports, one "
+                "brace of each X pair continuous through the crossing).",
+                "Connections with parts, from the native selections: %d column bases (plate and anchor rods), %d moment "
+                "connections (welded cover plates or bolted end plates, continuity plates, fin plates) and %d beam "
+                "shear connections; %d fin plates in all (single plates welded to the column or girder web, HSFG "
+                "bolts through the beam web). %d column tops continue to the top of the beams they carry as the "
+                "column section built from plates with a cap plate. CJP and fillet welds, panel-zone doublers, base "
+                "stiffeners and shear keys are in the native records and not modelled." % (
+                    c["column base"], c["moment connection"], c["beam shear connection"], c["fin plate"],
+                    c["column stub"]),
+                "%d joints (brace ends and gussets, %d X-brace crossings, column splices and the remaining shear ends) "
+                "are located with their native selections; their set-out is delegated to the fabricator." % (
+                    c["delegated"], c["brace crossing"]),
+                "Native design status: %s. %s" % (st.get("status"), " ".join(st.get("reasons") or [])[:1500])]
+            return self.data
         self.data["assumptions"] += [
             "Physical members follow the native analysis worklines; tapered PEB members are drawn tapered between the "
             "scheduled end depths of their stepped analysis segments.",
@@ -1294,19 +1892,20 @@ class Builder:
 
 
 def supported(job):
-    """True for a finished PEB job this builder covers (single unit, stepped PEB members, native records)."""
+    """True for a finished single-unit job this builder covers: a PEB job (stepped PEB members) or a rolled HR job,
+    with its native records and a rectangular grid."""
     job = Path(job)
     try:
         snap = json.loads((job / "design/cfg_snapshot.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return False
-    return (not (job / "units_summary.json").is_file() and bool(snap.get("roof_planes"))
+    return (not (job / "units_summary.json").is_file()
             and all((job / f).is_file() for f in ("viewer_3d.html", "design/member_schedule.csv", "design/calc_package.json"))
-            and all(k in snap for k in ("NX", "NY", "SX", "SY")))
+            and (all(k in snap for k in ("NX", "NY", "SX", "SY")) or bool(snap.get("xcoords") and snap.get("ycoords"))))
 
 
 def declaration(job, title=None):
     if not supported(job):
-        raise ValueError("%s: the native physical export covers finished single-unit PEB jobs; supply a physical "
+        raise ValueError("%s: the native physical export covers finished single-unit jobs on a grid; supply a physical "
                          "declaration for this job" % Path(job).name)
     return Builder(job, title).build()
