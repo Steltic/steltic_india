@@ -26,6 +26,15 @@ The check applies to:
 The column flange T-stub at the knee and the canopy root is also bounded by the column flange: be <= bf_c/2 and
 le <= (bf_c - g)/2. A typed `column_flange_lv_mm` shorter than the gauge gives is replaced in the same way.
 
+The splice check uses the section the plate is built on: the one whose d - tf is the plate's `hf_mm`, else the
+smaller section.
+
+The sizer's local joint checks (`peb_autosize.knee_rows` and `splice_fixed`) apply the same rules, so the sizer and
+the full run agree.
+
+`tests/test_peb_2026_10.py::test_knee_reverse_and_column_flange_rows` is updated. Its mini fixture types lv 45 where
+the weld toe gives 47, so the test now expects the checked plate and the note.
+
 A `web_fy_MPa` above the thickness-weighted IS 2062 Table 3 band of the member web and its doubler (E250 unless
 `doubler_grade` is declared) is reported, not replaced. The PEB golds take the member fy (350) for the whole strip
 with an 8 mm doubler of undeclared grade. Weighting it as E250 would move the IN_Ex1 knee from 0.969 to 1.067 and the

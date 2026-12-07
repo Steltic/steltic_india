@@ -377,7 +377,12 @@ def test_knee_reverse_and_column_flange_rows(peb_conn_job):
     cf = rows["column flange at the end-plate bolt rows (T-stub flange and column web, both signs)"]
     st = rows["column stiffeners at the rafter flange levels (flange force)"]
     knee = PB.section_at(RAF_T, 0.0)
-    ep = cfg["connections"]["beam_column"][knee]["end_plate"]
+    ksp = cfg["connections"]["beam_column"][knee]
+    # the fixture types lv 45, 2 mm short of the weld toe its rows give: the engine checks the plate as detailed
+    # (peb_checks.checked_end_plate, 2026-12)
+    ep, notes = PC.checked_end_plate(ksp["end_plate"], knee, ksp, cfg)
+    assert ep["lv_mm"] > ksp["end_plate"]["lv_mm"] and notes
+    assert "lv_mm 45 ->" in rev["cite"]
     # symmetric pattern: the reverse capacity is the primary one; demand 1.2 Mp of the face section
     assert rev["limit"] == pytest.approx(PC.end_plate_capacity(ep, cfg)["capacity_Nmm"])
     assert rev["value"] == pytest.approx(1.2 * PC._mp(knee, cfg))

@@ -2038,7 +2038,8 @@ def knee_rows(lm, cfg_c, dem, kspec, kp):
     Mk, Vc = dem["Mk"], dem["Vc"]
     fyc = PC._fy_plate(csec, cfg_c)
     lever = pb["d"] - pb["tf"]
-    kep = kspec.get("end_plate") or {}
+    # as peb_checks.knee_records (2026-12): the strip geometry the rows, plate width and gauge allow
+    kep = PC.checked_end_plate(kspec.get("end_plate") or {}, bsec, kspec, cfg_c)[0]
     Mp_f = PC._mp(bsec, cfg_c)
     if lm.is18:
         import india_is800_s12 as S12
@@ -2082,12 +2083,13 @@ def knee_rows(lm, cfg_c, dem, kspec, kp):
         cap_ep = min(c_ for c_ in (cap_p, cap_r) if c_) if (cap_p and cap_r) else 0.0
         rows.append(("knee end plate, both signs", Mconn, cap_ep))
         g_cf = kspec.get("gauge_mm")
-        lv_cf = float(kspec.get("column_flange_lv_mm")
-                      or ((float(g_cf) / 2.0 - pc["tw"] / 2.0 - float(kspec.get("column_weld_mm", 8.0)))
-                          if g_cf else kep.get("lv_mm")))
+        lv_cf_g = ((float(g_cf) / 2.0 - pc["tw"] / 2.0 - float(kspec.get("column_weld_mm", 8.0)))
+                   if g_cf else float(kep.get("lv_mm")))
+        lv_cf = max(float(kspec.get("column_flange_lv_mm") or lv_cf_g), lv_cf_g)
         grade_c = (kspec.get("column_flange_grade") or (cfg_c.get("grade_by_section") or {}).get(csec)
                    or cfg_c.get("steel_grade"))
-        cf = dict(kep, t_plate_mm=t_cfl, fy_plate_MPa=fyc, lv_mm=lv_cf, plate_grade=grade_c, web_t_mm=tw_c,
+        cf = dict(PC.column_flange_strip(kep, pc, g_cf), t_plate_mm=t_cfl, fy_plate_MPa=fyc, lv_mm=lv_cf,
+                  plate_grade=grade_c, web_t_mm=tw_c,
                   web_fy_MPa=(float(pc["tw"]) * fyc + dbl * fy_dbl) / tw_c, hf_mm=lay["hf_mm"])   # finding 5
         caps = [(PC.end_plate_capacity(cf, cfg_c) or {}).get("capacity_Nmm")]
         if not sym and lay["reverse_rows"]:
@@ -2378,7 +2380,8 @@ def splice_fixed(lm, key, dem, face, par, margin=1.0):
         lv_cf = float((float(g_cf) / 2.0 - pcol["tw"] / 2.0 - 8.0) if g_cf else ep.get("lv_mm"))
         grade_c = (sp.get("column_flange_grade") or (lm.cfg.get("grade_by_section") or {}).get(csec_)
                    or lm.cfg.get("steel_grade"))
-        cf = dict(ep, t_plate_mm=t_cf, fy_plate_MPa=PC._fy_plate(csec_, lm.cfg), lv_mm=lv_cf, plate_grade=grade_c,
+        cf = dict(PC.column_flange_strip(ep, pcol, g_cf), t_plate_mm=t_cf, fy_plate_MPa=PC._fy_plate(csec_, lm.cfg),
+                  lv_mm=lv_cf, plate_grade=grade_c,
                   web_t_mm=float(pcol["tw"]) + float(sp.get("column_web_doubler_mm") or 0.0),
                   web_fy_MPa=PC.column_web_strip_fy(pcol, PC._fy_plate(csec_, lm.cfg), sp.get("column_web_doubler_mm"),
                                                     lm.cfg), hf_mm=lay["hf_mm"])               # finding 5

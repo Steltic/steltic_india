@@ -167,6 +167,19 @@ def checked_end_plate(ep, sec, spec=None, cfg=None, what="end plate"):
     return (used if changed else ep), notes
 
 
+def end_plate_section(ep, secs, default=None):
+    """The section of a joint an end plate is built on: the one whose d - tf is the plate's declared hf_mm (else
+    default, the smaller section)."""
+    hf = ep.get("hf_mm")
+    if hf:
+        for s_ in secs:
+            if s_:
+                p = S.props(s_)
+                if abs(float(p["d"]) - float(p["tf"]) - float(hf)) < 0.5:
+                    return s_
+    return default
+
+
 def column_flange_strip(ep, pcol, gauge=None):
     """The column flange as the other T-stub flange of an end plate's bolts: the strip the end plate's rows give,
     bounded by the column flange itself -- be <= bf_c/2, le <= (bf_c - g)/2 (engine fix 2026-12)."""
@@ -317,7 +330,8 @@ def splice_records(cfg, peb, reg, envt, s12_cfg=None, system=None):
         else:
             jn = {"apex": "apex joint", "canopy_root": "canopy beam root"}.get(kind, "rafter splice")
             # engine fix 2026-12: the strip geometry its rows, plate width and gauge allow (checked_end_plate)
-            ep, geo_notes = checked_end_plate(dict(sp.get("end_plate") or {}), sec_min, sp, cfg, jn)
+            ep0 = dict(sp.get("end_plate") or {})
+            ep, geo_notes = checked_end_plate(ep0, end_plate_section(ep0, secs, sec_min), sp, cfg, jn)
             notes.extend(geo_notes)
             ep.setdefault("plate_grade", sp.get("plate_grade") or cfg.get("plate_grade"))
             ep.setdefault("job_steel_grade", cfg.get("steel_grade"))
