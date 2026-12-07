@@ -1,0 +1,754 @@
+[
+ {
+  "job": "IN_Ex1",
+  "kind": "knee",
+  "key": "WI1000X250X14X6",
+  "section": "WI1000X250X14X6",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 1046.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 926.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 802.3,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 678.6,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 554.9,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 30,
+   "grade": "10.9",
+   "t_plate_mm": 45.0,
+   "fy_plate_MPa": 230.0,
+   "plate_grade": "E250",
+   "be_mm": 123.7,
+   "lv_mm": 49.0,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 14.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 986.0
+  },
+  "dims": {
+   "D_mm": 1000.0,
+   "bf_mm": 250.0,
+   "tf_mm": 14.0,
+   "tw_mm": 6.0
+  },
+  "column_dims": {
+   "D_mm": 1000.0,
+   "bf_mm": 250.0,
+   "tf_mm": 14.0,
+   "tw_mm": 6.0
+  },
+  "spec": {
+   "plate_b_mm": 280.0,
+   "gauge_mm": 120.0
+  },
+  "column_section": "WI1000X250X14X6"
+ },
+ {
+  "job": "IN_Ex1",
+  "kind": "splice",
+  "key": "apex",
+  "section": "WI550X220X10X5",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 600.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 690.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 480.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 390.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 24,
+   "grade": "10.9",
+   "t_plate_mm": 40.0,
+   "fy_plate_MPa": 240.0,
+   "plate_grade": "E250",
+   "be_mm": 90.0,
+   "lv_mm": 47.0,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 11.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 540.0
+  },
+  "dims": {
+   "D_mm": 550.0,
+   "bf_mm": 220.0,
+   "tf_mm": 10.0,
+   "tw_mm": 5.0
+  },
+  "column_dims": null,
+  "spec": {
+   "plate_b_mm": 240.0
+  },
+  "column_section": null
+ },
+ {
+  "job": "IN_Ex1",
+  "kind": "splice",
+  "key": "WI350X160X8X5",
+  "section": "WI350X160X8X5",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 402.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 282.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 20,
+   "grade": "10.9",
+   "t_plate_mm": 20.0,
+   "fy_plate_MPa": 250.0,
+   "plate_grade": "E250",
+   "be_mm": 100.0,
+   "lv_mm": 48.0,
+   "le_mm": 45.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 5.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 342.0
+  },
+  "dims": {
+   "D_mm": 350.0,
+   "bf_mm": 160.0,
+   "tf_mm": 8.0,
+   "tw_mm": 5.0
+  },
+  "column_dims": null,
+  "spec": {
+   "plate_b_mm": 200.0
+  },
+  "column_section": null
+ },
+ {
+  "job": "IN_Ex1",
+  "kind": "splice",
+  "key": "rafter_splice",
+  "section": "WI550X220X10X5",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 600.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 480.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 380.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 20,
+   "grade": "10.9",
+   "t_plate_mm": 25.0,
+   "fy_plate_MPa": 240.0,
+   "plate_grade": "E250",
+   "be_mm": 100.0,
+   "lv_mm": 47.0,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 5.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 540.0
+  },
+  "dims": {
+   "D_mm": 550.0,
+   "bf_mm": 220.0,
+   "tf_mm": 10.0,
+   "tw_mm": 5.0
+  },
+  "column_dims": null,
+  "spec": {
+   "plate_b_mm": 270.0
+  },
+  "column_section": null
+ },
+ {
+  "job": "IN_Ex2",
+  "kind": "knee",
+  "key": "WI600X250X20X17",
+  "section": "WI600X250X20X17",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 640.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 755.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 520.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 405.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 290.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 36,
+   "grade": "10.9",
+   "t_plate_mm": 50.0,
+   "fy_plate_MPa": 320.0,
+   "plate_grade": "E350 B0",
+   "be_mm": 115.0,
+   "lv_mm": 43.5,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 25.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 580.0
+  },
+  "dims": {
+   "D_mm": 600.0,
+   "bf_mm": 250.0,
+   "tf_mm": 20.0,
+   "tw_mm": 17.0
+  },
+  "column_dims": {
+   "D_mm": 700.0,
+   "bf_mm": 300.0,
+   "tf_mm": 22.0,
+   "tw_mm": 14.0
+  },
+  "spec": {
+   "plate_b_mm": 280.0,
+   "gauge_mm": 120.0
+  },
+  "column_section": "WI700X300X22X14"
+ },
+ {
+  "job": "IN_Ex2",
+  "kind": "splice",
+  "key": "rafter_splice",
+  "section": "WI500X250X20X14",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 540.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 650.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 420.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 24,
+   "grade": "10.9",
+   "t_plate_mm": 36.0,
+   "fy_plate_MPa": 240.0,
+   "plate_grade": "E250 B0",
+   "be_mm": 110.0,
+   "lv_mm": 42.0,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 14.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 480.0
+  },
+  "dims": {
+   "D_mm": 500.0,
+   "bf_mm": 250.0,
+   "tf_mm": 20.0,
+   "tw_mm": 14.0
+  },
+  "column_dims": null,
+  "spec": {
+   "plate_b_mm": 300.0
+  },
+  "column_section": null
+ },
+ {
+  "job": "IN_Ex2",
+  "kind": "splice",
+  "key": "canopy_root",
+  "section": "WI550X200X12X6",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 598.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 478.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 373.5,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 269.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 24,
+   "grade": "10.9",
+   "t_plate_mm": 32.0,
+   "fy_plate_MPa": 240.0,
+   "plate_grade": "E250 B0",
+   "be_mm": 104.5,
+   "lv_mm": 46.0,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 6.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 538.0
+  },
+  "dims": {
+   "D_mm": 550.0,
+   "bf_mm": 200.0,
+   "tf_mm": 12.0,
+   "tw_mm": 6.0
+  },
+  "column_dims": {
+   "D_mm": 700.0,
+   "bf_mm": 300.0,
+   "tf_mm": 22.0,
+   "tw_mm": 14.0
+  },
+  "spec": {
+   "plate_b_mm": 220.0,
+   "gauge_mm": 110.0
+  },
+  "column_section": "WI700X300X22X14"
+ },
+ {
+  "job": "IN_Ex3",
+  "kind": "knee",
+  "key": "WI800X220X12X6",
+  "section": "WI800X220X12X6",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 848.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 728.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 608.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 488.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 30,
+   "grade": "10.9",
+   "t_plate_mm": 45.0,
+   "fy_plate_MPa": 230.0,
+   "plate_grade": "E250",
+   "be_mm": 120.0,
+   "lv_mm": 49.0,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 14.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 788.0
+  },
+  "dims": {
+   "D_mm": 800.0,
+   "bf_mm": 220.0,
+   "tf_mm": 12.0,
+   "tw_mm": 6.0
+  },
+  "column_dims": {
+   "D_mm": 550.0,
+   "bf_mm": 250.0,
+   "tf_mm": 16.0,
+   "tw_mm": 8.0
+  },
+  "spec": {
+   "plate_b_mm": 280.0,
+   "gauge_mm": 120.0
+  },
+  "column_section": "WI550X250X16X8"
+ },
+ {
+  "job": "IN_Ex3",
+  "kind": "splice",
+  "key": "apex",
+  "section": "WI450X200X10X6",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 500.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 590.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 380.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 290.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 24,
+   "grade": "10.9",
+   "t_plate_mm": 36.0,
+   "fy_plate_MPa": 240.0,
+   "plate_grade": "E250",
+   "be_mm": 90.0,
+   "lv_mm": 47.0,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 12.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 440.0
+  },
+  "dims": {
+   "D_mm": 450.0,
+   "bf_mm": 200.0,
+   "tf_mm": 10.0,
+   "tw_mm": 6.0
+  },
+  "column_dims": null,
+  "spec": {
+   "plate_b_mm": 240.0
+  },
+  "column_section": null
+ },
+ {
+  "job": "IN_Ex3",
+  "kind": "splice",
+  "key": "WI350X160X8X5",
+  "section": "WI350X160X8X5",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 402.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 282.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 20,
+   "grade": "10.9",
+   "t_plate_mm": 20.0,
+   "fy_plate_MPa": 250.0,
+   "plate_grade": "E250",
+   "be_mm": 100.0,
+   "lv_mm": 48.0,
+   "le_mm": 45.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 5.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 342.0
+  },
+  "dims": {
+   "D_mm": 350.0,
+   "bf_mm": 160.0,
+   "tf_mm": 8.0,
+   "tw_mm": 5.0
+  },
+  "column_dims": null,
+  "spec": {
+   "plate_b_mm": 200.0
+  },
+  "column_section": null
+ },
+ {
+  "job": "IN_Ex3",
+  "kind": "splice",
+  "key": "rafter_splice",
+  "section": "WI450X200X10X6",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 500.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 380.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 20,
+   "grade": "10.9",
+   "t_plate_mm": 25.0,
+   "fy_plate_MPa": 240.0,
+   "plate_grade": "E250",
+   "be_mm": 100.0,
+   "lv_mm": 47.0,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 6.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 440.0
+  },
+  "dims": {
+   "D_mm": 450.0,
+   "bf_mm": 200.0,
+   "tf_mm": 10.0,
+   "tw_mm": 6.0
+  },
+  "column_dims": null,
+  "spec": {
+   "plate_b_mm": 240.0
+  },
+  "column_section": null
+ },
+ {
+  "job": "IN_Ex4",
+  "kind": "knee",
+  "key": "WI600X250X20X17",
+  "section": "WI600X250X20X17",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 640.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 755.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 520.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 405.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 290.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 36,
+   "grade": "10.9",
+   "t_plate_mm": 50.0,
+   "fy_plate_MPa": 320.0,
+   "plate_grade": "E350 B0",
+   "be_mm": 115.0,
+   "lv_mm": 43.5,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 25.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 580.0
+  },
+  "dims": {
+   "D_mm": 600.0,
+   "bf_mm": 250.0,
+   "tf_mm": 20.0,
+   "tw_mm": 17.0
+  },
+  "column_dims": {
+   "D_mm": 750.0,
+   "bf_mm": 250.0,
+   "tf_mm": 20.0,
+   "tw_mm": 16.0
+  },
+  "spec": {
+   "plate_b_mm": 280.0,
+   "gauge_mm": 120.0
+  },
+  "column_section": "WI750X250X20X16"
+ },
+ {
+  "job": "IN_Ex4",
+  "kind": "splice",
+  "key": "apex",
+  "section": "WI500X250X20X14",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 540.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 630.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 420.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 330.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 240.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 30,
+   "grade": "10.9",
+   "t_plate_mm": 50.0,
+   "fy_plate_MPa": 320.0,
+   "plate_grade": "E350 B0",
+   "be_mm": 90.0,
+   "lv_mm": 45.0,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 20.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 480.0
+  },
+  "dims": {
+   "D_mm": 500.0,
+   "bf_mm": 250.0,
+   "tf_mm": 20.0,
+   "tw_mm": 14.0
+  },
+  "column_dims": null,
+  "spec": {
+   "plate_b_mm": 260.0
+  },
+  "column_section": null
+ },
+ {
+  "job": "IN_Ex4",
+  "kind": "splice",
+  "key": "WI400X200X12X6",
+  "section": "WI400X200X12X6",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 448.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 328.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 20,
+   "grade": "10.9",
+   "t_plate_mm": 20.0,
+   "fy_plate_MPa": 250.0,
+   "plate_grade": "E250",
+   "be_mm": 100.0,
+   "lv_mm": 46.0,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 6.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 388.0
+  },
+  "dims": {
+   "D_mm": 400.0,
+   "bf_mm": 200.0,
+   "tf_mm": 12.0,
+   "tw_mm": 6.0
+  },
+  "column_dims": null,
+  "spec": {
+   "plate_b_mm": 220.0
+  },
+  "column_section": null
+ },
+ {
+  "job": "IN_Ex4",
+  "kind": "splice",
+  "key": "rafter_splice",
+  "section": "WI500X250X20X14",
+  "end_plate": {
+   "rows": [
+    {
+     "h_mm": 540.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 420.0,
+     "n_pairs": 1
+    },
+    {
+     "h_mm": 320.0,
+     "n_pairs": 1
+    }
+   ],
+   "d_mm": 24,
+   "grade": "10.9",
+   "t_plate_mm": 32.0,
+   "fy_plate_MPa": 240.0,
+   "plate_grade": "E250 B0",
+   "be_mm": 100.0,
+   "lv_mm": 42.0,
+   "le_mm": 50.0,
+   "pretensioned": true,
+   "bolt_type": "HSFG",
+   "web_t_mm": 14.0,
+   "web_fy_MPa": 350.0,
+   "hf_mm": 480.0
+  },
+  "dims": {
+   "D_mm": 500.0,
+   "bf_mm": 250.0,
+   "tf_mm": 20.0,
+   "tw_mm": 14.0
+  },
+  "column_dims": null,
+  "spec": {
+   "plate_b_mm": 260.0
+  },
+  "column_section": null
+ }
+]

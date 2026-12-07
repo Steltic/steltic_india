@@ -117,11 +117,18 @@ def beam_column_connection(cfg, beam_member, p_beam, fy_beam, *, col_props=None)
            "source": SRC}
     if typ == "end_plate":
         ep = _with_grades(sp.get("end_plate"), cfg, sp)
+        # engine fix 2026-12: be / lv / le no more favourable than the rows, plate width and gauge allow
+        import peb_checks as PC
+        ep, geo_notes = PC.checked_end_plate(ep, beam_member["section"], sp, cfg, "beam-column end plate")
         r = C.end_plate_moment_capacity(**ep)
+        if geo_notes:
+            r = dict(r, geometry_notes=geo_notes, cite=str(r.get("cite")) + "".join("; " + n_ for n_ in geo_notes))
         out["moment"] = r
         out["moment_capacity_Nmm"] = r.get("capacity_Nmm")
         out["bolt_type"] = out["bolt_type"] or ep.get("bolt_type", "HSFG")
         out["cite"] = out["cite"] or r.get("cite")
+        if geo_notes:
+            out["geometry_notes"] = geo_notes
     elif typ in ("welded_cover_plate", "cover_plate"):
         cp = _with_grades(sp.get("cover_plate"), cfg, sp)
         r = C.cover_plate_moment_capacity(Zp_beam_mm3=p_beam["Zx"], fy_beam_MPa=fy_beam, d_beam_mm=p_beam["d"], **cp)
