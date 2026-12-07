@@ -3,6 +3,8 @@
 Use this when a PEB job (welded and tapered portal frames) passes but is not economical. It takes the job to the least
 steel that still passes every check, using the published PEB sizer. **Do not size the members or joints by hand.**
 
+It is opt-in. After the first passing design, the pipeline's closing note offers the PEB optimiser. Run it only when the user accepts, and do not offer it again on the sizer's rebuilt design.
+
 Tools:
 - `steel_engine/peb_autosize.py`: the sizer.
 - `scripts/peb_resize_2026.py`: the route rules.
