@@ -89,6 +89,97 @@ def _spec(cfg, kind, secs):
     return None, None
 
 
+def end_plate_geometry_limits(ep, sec, spec=None, cfg=None):
+    """The IS 800 10.4.7 strip geometry an extended end plate's declared rows, plate width and gauge allow (the rule
+    the PEB golds' bolted_end_plate helper and peb_autosize.ep_dict apply):
+      be <= the row pitch (the closest two rows on the same side of a flange) and <= b/2;
+      le <= the side edge distance (b - g)/2 (10.4.7: the end distance bounds le);
+      lv >= the bolt centre to the weld toe, the larger of (row 1 distance from the flange centre - tf/2 - weld) and
+            (g/2 - tw/2 - weld);
+      web_fy <= the web strip fy: the member web at the member's IS 2062 band and a web doubler (web_t_mm - tw) at
+            its own band (E250 unless declared), thickness-weighted.
+    b = spec['plate_b_mm'] (else the flange width + 2 x 25, as peb_outputs draws it); g = spec['gauge_mm'] (else 120
+    for M30 and above, 110 below); weld = ep['weld_mm'] / spec['end_plate_weld_mm'] (else 8, as the helper).
+    Returns the limits and the inputs used."""
+    import india_connections as C
+    spec = spec or {}
+    p = S.props(sec)
+    hf = float(ep.get("hf_mm") or (float(p["d"]) - float(p["tf"])))
+    hs = [float(r["h_mm"]) for r in (ep.get("rows") or [])]
+    out = sorted(h for h in hs if h > hf)
+    inn = sorted((h for h in hs if h < hf), reverse=True)
+    gaps = [b_ - a_ for grp in (out, sorted(inn)) for a_, b_ in zip(grp, grp[1:]) if b_ - a_ > 1e-6]
+    b_plate = float(spec.get("plate_b_mm") or ep.get("plate_b_mm") or (float(p["bf"]) + 50.0))
+    d_b = float(ep.get("d_mm") or 0.0)
+    g = float(spec.get("gauge_mm") or ep.get("gauge_mm") or (120.0 if d_b >= 30 else 110.0))
+    weld = float(ep.get("weld_mm") or spec.get("end_plate_weld_mm") or 8.0)
+    ext = min([h - hf for h in out] + [hf - h for h in inn]) if (out or inn) else None
+    lims = {"plate_b_mm": b_plate, "gauge_mm": g, "weld_mm": weld,
+            "be_mm": min([b_plate / 2.0] + ([min(gaps)] if gaps else [])),
+            "le_mm": max((b_plate - g) / 2.0, 0.0),
+            "lv_mm": max(((ext - float(p["tf"]) / 2.0 - weld) if ext is not None else 0.0),
+                         g / 2.0 - float(p["tw"]) / 2.0 - weld)}
+    if ep.get("web_t_mm") and ep.get("web_fy_MPa"):
+        tw = float(p["tw"])
+        dbl = max(float(ep["web_t_mm"]) - tw, 0.0)
+        fy_m = float(_fy_plate(sec, cfg))
+        fy_d = (float(C.plate_fy_band(dbl, spec.get("doubler_grade") or "E250", what="end-plate web doubler")[0])
+                if dbl > 0.0 else fy_m)
+        lims["web_fy_MPa"] = (tw * fy_m + dbl * fy_d) / (tw + dbl)
+    return lims
+
+
+def checked_end_plate(ep, sec, spec=None, cfg=None, what="end plate"):
+    """A declared end plate checked against the strip geometry its rows, plate width and gauge allow
+    (end_plate_geometry_limits; engine fix 2026-12, the warehouse1 review: a typed be 120 over a 90 mm row pitch, lv
+    42 carried a knee at D/C 0.95 that is 1.29 on its own geometry).  be or le larger, or lv smaller, than
+    the geometry gives are replaced by the derived value (the check is then made on the joint as detailed).  A web
+    strip fy above the thickness-weighted IS 2062 band of the member web and its doubler is reported, not replaced:
+    the doubler grade is often undeclared (E250 assumed) and the PEB golds take the member fy for the whole strip.
+    Returns (ep used, notes); each note names the joint and the typed and derived values.  A typed value on the safe
+    side is kept."""
+    if not ep or not ep.get("rows"):
+        return ep, []
+    lims = end_plate_geometry_limits(ep, sec, spec, cfg)
+    used, changed = dict(ep), []
+    for k, worse in (("be_mm", min), ("le_mm", min), ("lv_mm", max)):
+        if ep.get(k) is None:
+            continue
+        typed, lim = float(ep[k]), float(lims[k])
+        v = worse(typed, lim)
+        if abs(v - typed) > 0.05:
+            used[k] = round(v, 1)
+            changed.append("%s %g -> %.1f" % (k, typed, v))
+    notes = []
+    if changed:
+        notes.append("%s (%s): declared end-plate strip geometry more favourable than its rows, plate width %.0f mm "
+                     "and gauge %.0f mm allow -- checked with the derived values (%s; IS 800 10.4.7: be <= the row "
+                     "pitch and b/2, le <= the edge distance (b - g)/2, lv = bolt centre to the weld toe)"
+                     % (what, sec, lims["plate_b_mm"], lims["gauge_mm"], ", ".join(changed)))
+    if lims.get("web_fy_MPa") is not None and ep.get("web_fy_MPa") is not None \
+            and float(ep["web_fy_MPa"]) > float(lims["web_fy_MPa"]) + 0.5:
+        dbl = float(ep.get("web_t_mm") or 0.0) - float(S.props(sec)["tw"])
+        what_web = ("the member web and a %.1f mm doubler at %s are %.1f MPa thickness-weighted"
+                    % (dbl, (spec or {}).get("doubler_grade") or "E250 (grade not declared)", float(lims["web_fy_MPa"]))
+                    if dbl > 0.05 else "the member web is %.1f MPa for its thickness" % float(lims["web_fy_MPa"]))
+        notes.append("%s (%s): web strip fy %g MPa declared; %s (IS 2062 Table 3) -- informative, the declared value "
+                     "is used; EOR to confirm the web / doubler grade" % (what, sec, float(ep["web_fy_MPa"]), what_web))
+    return (used if changed else ep), notes
+
+
+def column_flange_strip(ep, pcol, gauge=None):
+    """The column flange as the other T-stub flange of an end plate's bolts: the strip the end plate's rows give,
+    bounded by the column flange itself -- be <= bf_c/2, le <= (bf_c - g)/2 (engine fix 2026-12)."""
+    e = dict(ep)
+    g = float(gauge or (120.0 if float(ep.get("d_mm") or 0.0) >= 30 else 110.0))
+    bf = float(pcol["bf"])
+    if e.get("be_mm") is not None:
+        e["be_mm"] = min(float(e["be_mm"]), bf / 2.0)
+    if e.get("le_mm") is not None:
+        e["le_mm"] = min(float(e["le_mm"]), max((bf - g) / 2.0, 0.0))
+    return e
+
+
 def end_plate_layout(ep, sec, symmetric=False, tol_mm=30.0):
     """Bolt rows of a declared end plate: ep['rows'] are the tension rows for one sign of moment, lever arms h from the
     compression-flange centre.  symmetric=True: the same pattern mirrored about mid-depth for the other sign (rows that
@@ -224,14 +315,17 @@ def splice_records(cfg, peb, reg, envt, s12_cfg=None, system=None):
             rows.append(_row("end-plate %s" % kind, Mdem, None, clause=clause_m, cite=basis, ok=None,
                              reason="cfg['connections']['rafter_splice'] not declared for %s / %s" % (kind, secs)))
         else:
-            ep = dict(sp.get("end_plate") or {})
+            jn = {"apex": "apex joint", "canopy_root": "canopy beam root"}.get(kind, "rafter splice")
+            # engine fix 2026-12: the strip geometry its rows, plate width and gauge allow (checked_end_plate)
+            ep, geo_notes = checked_end_plate(dict(sp.get("end_plate") or {}), sec_min, sp, cfg, jn)
+            notes.extend(geo_notes)
             ep.setdefault("plate_grade", sp.get("plate_grade") or cfg.get("plate_grade"))
             ep.setdefault("job_steel_grade", cfg.get("steel_grade"))
             r = C.end_plate_moment_capacity(**ep)
             cap = r.get("capacity_Nmm")
-            jn = {"apex": "apex joint", "canopy_root": "canopy beam root"}.get(kind, "rafter splice")
             rows.append(_row("end-plate moment (%s)" % jn, Mdem, cap,
-                             clause=clause_m, cite=basis + "; capacity: " + str(r.get("cite")),
+                             clause=clause_m, cite=basis + "; capacity: " + str(r.get("cite")) +
+                             "".join("; " + n_ for n_ in geo_notes),
                              governing_mode=r.get("governing"),
                              Te_per_bolt_N=r.get("Te_per_bolt_N"), Q_per_bolt_N=r.get("Q_per_bolt_N")))
             # moment reversal (wind uplift / seismic): the opposite sign with the bolts actually declared
@@ -276,7 +370,8 @@ def splice_records(cfg, peb, reg, envt, s12_cfg=None, system=None):
                 lv_cf = float((float(g_cf) / 2.0 - pcol["tw"] / 2.0 - 8.0) if g_cf else ep.get("lv_mm"))
                 grade_c = (sp.get("column_flange_grade") or (cfg.get("grade_by_section") or {}).get(csec_)
                            or cfg.get("steel_grade"))
-                cf = dict(sp.get("end_plate") or {}, t_plate_mm=t_cf, fy_plate_MPa=_fy_plate(csec_, cfg), lv_mm=lv_cf,
+                cf = dict(column_flange_strip(ep, pcol, g_cf), t_plate_mm=t_cf, fy_plate_MPa=_fy_plate(csec_, cfg),
+                          lv_mm=lv_cf,
                           plate_grade=grade_c, web_t_mm=float(pcol["tw"]) + float(sp.get("column_web_doubler_mm") or 0.0),
                           web_fy_MPa=column_web_strip_fy(pcol, _fy_plate(csec_, cfg), sp.get("column_web_doubler_mm"),
                                                          cfg), hf_mm=lay["hf_mm"])
@@ -748,7 +843,8 @@ def knee_records(cfg, peb, joints, reg, envt, system=None, s12_cfg=None):
         fyc = _fy_plate(csec, cfg)
         lever = pb["d"] - pb["tf"]
         kspec = bc.get(bsec) or bc.get("default") or {}
-        kep = kspec.get("end_plate") or {}
+        # engine fix 2026-12: the strip geometry its rows, plate width and gauge allow (checked_end_plate)
+        kep, geo_notes = checked_end_plate(kspec.get("end_plate") or {}, bsec, kspec, cfg, "knee end plate")
         # the connection demand at the knee: owner ruling D-T7, 1.2 Mp of the face section in either sign (IS 800
         # 12.10.2.1 / 12.11.2.1); under IS 18168 (route B, SMRF) 8.4: 1.1 Ry fy Zpb
         Mp_f = _mp(bsec, cfg)
@@ -831,9 +927,9 @@ def knee_records(cfg, peb, joints, reg, envt, system=None, s12_cfg=None):
                                                                   "12.10.2.1: deliverable moment" if _on else
                                                                   "D-T7: 1.2 Mp of the face section"),
                              Mconn, cap_ep, clause=dem_clause + "; IS 800:2007 10.3.5 / 10.4.7",
-                             cite="%s bolt pattern, %d M%d %s flange bolts; %s" % (
+                             cite="%s bolt pattern, %d M%d %s flange bolts; %s%s" % (
                                  "symmetric" if sym else "one-sided", lay["n_bolts"], int(kep.get("d_mm") or 0),
-                                 kep.get("grade"), dem_basis),
+                                 kep.get("grade"), dem_basis, "".join("; " + n_ for n_ in geo_notes)),
                              **({} if cap_ep else {"dc": 99.0, "ok": False,
                                                    "reason": "no bolt row on the tension side for the reverse sign"})))
             # the column flange is the other plate the bolts pull on: the same rows and bolts, IS 800 10.4.7 / 8.2.1.2
@@ -842,14 +938,20 @@ def knee_records(cfg, peb, joints, reg, envt, system=None, s12_cfg=None):
             # flanges are fed through the column web (strip be x (tw + doubler) in tension, IS 800 6.2)
             t_cf = t_cfl
             g_cf = kspec.get("gauge_mm")
-            lv_cf = float(kspec.get("column_flange_lv_mm")
-                          or ((float(g_cf) / 2.0 - pc["tw"] / 2.0 - float(kspec.get("column_weld_mm", 8.0)))
-                              if g_cf else kep.get("lv_mm")))
+            lv_cf_g = ((float(g_cf) / 2.0 - pc["tw"] / 2.0 - float(kspec.get("column_weld_mm", 8.0)))
+                       if g_cf else float(kep.get("lv_mm")))
+            lv_cf = float(kspec.get("column_flange_lv_mm") or lv_cf_g)
+            if lv_cf < lv_cf_g - 0.05:
+                # engine fix 2026-12: a typed column-flange lv shorter than the gauge gives is not taken
+                geo_notes.append("knee column flange (%s): declared lv %g mm is less than the gauge gives (g/2 - tw/2 - "
+                                 "weld = %.1f mm) -- checked with %.1f mm" % (csec, lv_cf, lv_cf_g, lv_cf_g))
+                lv_cf = lv_cf_g
             grade_c = (kspec.get("column_flange_grade") or ((cfg or {}).get("grade_by_section") or {}).get(csec)
                        or (cfg or {}).get("steel_grade"))
             # review finding 5 (2026-11-06): the web strip (column web + doubler) at the thickness-weighted fy of the
             # two plates -- the doubler at its own IS 2062 fy (fix C), not the column's
-            cf = dict(kep, t_plate_mm=t_cf, fy_plate_MPa=_fy_plate(csec, cfg), lv_mm=lv_cf, plate_grade=grade_c,
+            cf = dict(column_flange_strip(kep, pc, g_cf), t_plate_mm=t_cf, fy_plate_MPa=_fy_plate(csec, cfg),
+                      lv_mm=lv_cf, plate_grade=grade_c,
                       web_t_mm=tw_c, web_fy_MPa=(float(pc["tw"]) * fyc + dbl * fy_dbl) / tw_c, hf_mm=lay["hf_mm"])
             caps_cf = [(end_plate_capacity(cf, cfg) or {}).get("capacity_Nmm")]
             if not sym and lay["reverse_rows"]:
@@ -863,7 +965,7 @@ def knee_records(cfg, peb, joints, reg, envt, system=None, s12_cfg=None):
                              cite="column %s flange %s mm (%s), lv %.1f mm, be %.0f mm, column web thickness with "
                                   "its doubler %.1f; the end-plate rows and %d M%d %s; %s" % (
                                       csec, ("%.0f knee-zone plate" % t_cf) if kspec.get("column_flange_t_mm") else
-                                      "%.0f" % t_cf, grade_c, lv_cf, float(kep.get("be_mm") or 0.0), tw_c,
+                                      "%.0f" % t_cf, grade_c, lv_cf, float(cf.get("be_mm") or 0.0), tw_c,
                                       lay["n_bolts"], int(kep.get("d_mm") or 0), kep.get("grade"), dem_basis)))
         strength = [r_ for r_ in rows if isinstance(r_.get("dc"), (int, float)) and not r_.get("gate")]
         gov = max(strength, key=lambda r_: r_["dc"]) if strength else None
@@ -875,5 +977,6 @@ def knee_records(cfg, peb, joints, reg, envt, system=None, s12_cfg=None):
                     "inputs": {"V_N": round(Vp, 1)}, "checks": rows, "DC": DC,
                     "governing_check": gov.get("name") if gov else None, "clause": gov.get("clause") if gov else None,
                     "design_basis": "factored knee moment (IS 800 Table 4 combinations); declared stiffeners",
-                    "limit_state": "IS 800:2007 8.4 / 8.7", "cited": "IS 800:2007 8.4 / 8.7", "notes": []})
+                    "limit_state": "IS 800:2007 8.4 / 8.7", "cited": "IS 800:2007 8.4 / 8.7",
+                    "notes": list(geo_notes)})
     return out
