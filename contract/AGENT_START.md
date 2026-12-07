@@ -344,6 +344,16 @@ Before `pipeline.design_and_report`:
   overstrength, 12.3.4.4 beam-to-column joints where a brace or gusset frames in. `frame_build` writes the whole
   record for every `gold['ebf_bays']` bay; `example_build_ebf.py` (`ebf_example_cfg()`) is a complete reference job.
 * **PEB: welded and web-tapered portal frames (2026-10, `docs/PEB_TAPERED_SCOPE.md`):**
+  - Write cfg.py sizer-ready from the first design (`docs/PEB_RESIZE_AGENT.md` rules 1-10), so the opt-in PEB
+    optimiser can run on it unchanged:
+    - every member group a top-level label constant;
+    - catalogue members started light;
+    - masses computed from the constants;
+    - the declared systems with `R_Y` / `R_X` constants, and `LR` (plus `DADO_H` with a brick dado);
+    - no `is800_edition` in cfg.py;
+    - every extended end plate from `peb_autosize.ep_dict`, never typed `be_mm` / `lv_mm` / `le_mm` / `web_fy_MPa`.
+      The engine checks typed strip geometry against the rows, plate width and gauge, and checks the joint on the
+      derived values (`peb_checks.checked_end_plate`).
   - Sections: `custom_sections` type `welded_I` {D_mm, bf_mm, tf_mm, tw_mm} (label `WI<D>X<bf>X<tf>X<tw>`) and
     `tapered_I` {D_start_mm, D_end_mm, bf_mm, tf_mm, tw_mm, n_seg} (label `TI<D0>-<D1>X<bf>X<tf>X<tw>`); the default
     segment count is `taper_nseg` (8). Properties come from the plates; the welded rows of IS 800 Table 2, Table 10,
@@ -687,6 +697,18 @@ The engine writes its verdict to `STATUS.engine.md` every run; `STATUS.md` belon
 Deliver a sensibly proportioned passing design (governing D/C about 0.85-0.95). Optimisation is opt-in:
 offer it at the end; if the user accepts, change sections in groups of levels, re-run the pipeline,
 re-check, present the result and wait for the user before re-rendering the report.
+
+**PEB jobs** (welded and web-tapered portal frames, `peb_build`): optimisation is the published PEB sizer, and it
+is still opt-in.
+- The pipeline's closing note offers it after the first passing design. Do not run it until the user accepts.
+- If the user accepts, follow `docs/PEB_RESIZE_AGENT.md`:
+  1. Make a sizer-ready copy of cfg.py.
+  2. Run `scripts/peb_resize_job.py` on the route the job uses (`ndf` for IS 800:2026 18.3.5).
+  3. Rebuild the best run with `scripts/peb_make_job.py`.
+  4. Accept and report as that note says.
+- Never resize PEB members, end plates or bases by hand. The sizer keeps loads, geometry, R and the restraint
+  layout, and keeps every check at D/C <= 1.0.
+- The rebuilt folder (with its `variant.json`) is the design of record.
 
 ## Analysis API
 `pipeline.design_and_report(name, cfg)` is the turnkey path. Helpers: `engine3d.run_india(cfg)` (gates),

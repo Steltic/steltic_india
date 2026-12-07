@@ -245,6 +245,14 @@ def design_and_report(name, cfg=None, do_report=True):
             out["openbim_handoff_error"] = str(ex)
 
     # End-of-run reminder the agent sees in the tool output, right before it replies to the user.
+    # PEB jobs (stepped welded / tapered members, peb_build): the optimisation offer is the published PEB sizer
+    # (docs/PEB_RESIZE_AGENT.md), opt-in -- never a hand resize (2026-12)
+    try:
+        import peb_build as _PBn
+        _peb_job = bool(_PBn.active())
+    except Exception:
+        _peb_job = False
+    _opt_offer, _opt_ref = optimisation_offer(_peb_job, sized=_sizer_variant(root))
     out["NEXT_STEP"] = ("MANDATORY before you finish: (a) the model must be COMPLETE (model_complete must PASS -- every "
                         "element modelled, no missing floor beams) and you must run consistency.check(name) and reconcile "
                         "every flag (including a missing cfg.py); ALSO CONFIRM report Figure 2 (member orientation, "
@@ -253,18 +261,44 @@ def design_and_report(name, cfg=None, do_report=True):
                         "to the user, VERBATIM (do not reword it and do not add other offers):\n"
                         "\"Several figures are OFF-by-default, to reduce the time to render the report. Once the design "
                         "is completed, ask me to generate these items and add them to the report (may take several "
-                        "minutes to render). Want to try different lateral restraint locations or systems? Want to do "
-                        "an optimization run to reduce member sizes? Tell me what you would like to change in the "
-                        "building and I'm on it.\"\n"
+                        "minutes to render). Want to try different lateral restraint locations or systems? " +
+                        _opt_offer + " Tell me what you would like to change in the building and I'm on it.\"\n"
                         "(For your own reference, NOT to be listed to the user unless they ask: the OFF-by-default "
                         "figures are cfg['force_diagrams'] (~20-30 s), cfg['force_summary'] (~20-30 s), "
                         "cfg['mode_figures'] (~12 s), cfg['deformed_shape_figure'], cfg['section_color_figure'] and "
-                        "cfg['appendix_case_figures'] -- set the flag(s) and re-render report.build_report.) "
+                        "cfg['appendix_case_figures'] -- set the flag(s) and re-render report.build_report." +
+                        _opt_ref + ") "
                         "(c) The report is at jobs/<name>/report.html and the app serves it; give that path -- do "
                         "NOT copy it anywhere. (d) india_seismic_gates.design_status must report 'complete'; "
                         "otherwise list every open reason it returns (the run ends PARTIAL).")
     print("\n" + "=" * 72 + "\n>> NEXT STEP (do not skip): " + out["NEXT_STEP"] + "\n" + "=" * 72)
     return out
+
+
+def _sizer_variant(root):
+    """True when the job folder is a PEB sizer run / rebuild: variant.json with sized members or joints."""
+    try:
+        v = json.load(open(os.path.join(root, "variant.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return bool(isinstance(v, dict) and (v.get("overrides") or v.get("connections")))
+
+
+def optimisation_offer(peb_job, sized=False):
+    """The optimisation sentence of the closing note and the agent-only instruction that goes with it (2026-12): a PEB
+    job (peb_build stepped members) is offered the published PEB sizer, opt-in (docs/PEB_RESIZE_AGENT.md); any other
+    job keeps the general offer (contract/AGENT_START.md, Economy and optimisation).  A PEB job that is already the
+    sizer's design (its variant.json carries sized members or joints) is not offered it again."""
+    if peb_job and sized:
+        return ("Want to compare this design on another route (NDF, ductile or IS 800:2007)?",
+                " This job is the PEB sizer's rebuilt design (variant.json): do not offer or run the optimiser again.")
+    if peb_job:
+        return ("Want me to run the PEB optimiser to take the frames, bracing and joints to minimum steel (about "
+                "15-40 minutes)?",
+                " If the user accepts the PEB optimiser: follow docs/PEB_RESIZE_AGENT.md in steltic_india (make a "
+                "sizer-ready copy of cfg.py, scripts/peb_resize_job.py, then scripts/peb_make_job.py) -- never resize "
+                "PEB members or joints by hand; until the user accepts, do not run it.")
+    return "Want to do an optimization run to reduce member sizes?", ""
 
 
 def design_units(name, cfg_units, joints=None, do_report=True):
