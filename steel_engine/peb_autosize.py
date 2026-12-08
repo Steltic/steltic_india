@@ -1286,6 +1286,8 @@ class LocalModel:
                  apply_is18168=cfg.get("apply_is18168"), eor_weld_exception=cfg.get("eor_weld_exception"),
                  is18168_table2=cfg.get("is18168_table2"))
         s.update({k: cfg[k] for k in ("occupancy", "scwb_pu_basis") if k in cfg})
+        if cfg.get("ndf") and not s.get("ndf"):     # as design_pipeline.section12_cfg (fix 2026-12)
+            s["ndf"] = cfg["ndf"]
         if cfg.get("peb_rules"):
             s["peb_rules"] = cfg["peb_rules"]
         return s

@@ -609,6 +609,16 @@ def brace_connection_force(system, m, model_data, *, conn=None, cfg=None):
         sys_max = _finite_input(sys_max)
         if sys_max is None or sys_max <= 0:
             return {"found": False, "demand_N": None, "reason": "The transferable force must be positive."}
+    if str(system or "").strip().upper() == "NDF":
+        # IS 800:2026 18.13.3 (fix 2026-12): a brace end connection of an industrial NDF carries the full member
+        # capacity, the brace's design yield strength in tension fy Ag / gamma_m0 (6.2), with 50 % extra in Zone V
+        zone = _zone_roman((cfg or {}).get("zone") or (cfg or {}).get("Z"))
+        need = 1.5 if zone == "V" else 1.0
+        Td = fy * Ag / I8.GAMMA_M0_DEFAULT
+        key = "full member capacity fy Ag / gamma_m0 (6.2)" + (" x 1.5 (Zone V)" if need > 1 else "")
+        return {"found": True, "demand_N": need * Td, "basis": key, "candidates": {key: need * Td},
+                "Ag_mm2": Ag, "fy_MPa": fy, "clause": "IS 800:2026 18.13.3",
+                "cite": "connections of the lateral-force-resisting system for the full member capacity"}
     a18 = is18168_status(sysn, cfg)
     if sysn == "SCBF" and design_edition(cfg) == "2026":
         ry, _ = _ry(m, p)
@@ -745,7 +755,9 @@ def brace_connection_checks(system, m, conn, model_data, cfg):
         # IS 18168 12.3.2.2 / 5.5(d) force (brace_connection_force), gusset rules as for SCBF (engineering practice)
         pre = "12.8.3 (as EBF practice; IS 18168 12.3.4.6)"
     cl = "IS 800:2007 " + pre
-    if fourth:
+    if str(system or "").strip().upper() == "NDF":
+        cl = "IS 800:2026 18.13.3"
+    elif fourth:
         cl = {"OCBF": "IS 800:2026 18.7.3", "SCBF": "IS 18168:2023 10.4",
               "EBF": "IS 18168:2023 12.3.4.6"}[sysn]
     if conn is None:
@@ -842,7 +854,9 @@ def brace_connection_checks(system, m, conn, model_data, cfg):
                         ok=not conn.get("resists_link_end_moment"),
                         cite="brace connection declared pinned (no share of the link end moment); a moment-sharing "
                              "brace connection must be fully restrained"))
-    elif fy:
+    elif fy and str(system or "").strip().upper() != "NDF":
+        # (an NDF brace connection carries the 18.13.3 full-capacity axial force only: the 18.7.3.3 / IS 18168
+        # 10.4.3 brace-end moment and rotation rows are ductile-brace provisions, fix 2026-12)
         axis = "y" if (p.get("ry") or 1e9) <= (p.get("rx") or 1e9) else "z"
         if fourth and KLz_ and KLy_:
             axis = "y" if KLy_ / p["ry"] >= KLz_ / p["rx"] else "z"
@@ -2440,6 +2454,49 @@ def ndf_checks(cfg):
     return out
 
 
+def ndf_joint_checks(model_data, cfg):
+    """IS 800:2026 18.13.3 at every moment joint of a non-PEB industrial NDF (fix 2026-12): the connections of the
+    lateral-force-resisting frames carry the full member capacity, checked joint by joint as the PEB knees are
+    (owner ruling D-T7: 1.2 Mp of the beam at the joint, x 1.5 in Zone V) with the shear of the gravity load plus
+    2 Mdem / L'.  Before, the NDF route took only the declared connection_strength_ratio, so a hot-rolled NDF
+    portal's knee was never checked for moment.  PEB jobs are skipped: peb_checks designs their knees, apexes and
+    splices at D-T7 already."""
+    if model_data.get("peb_job"):
+        return []
+    zone = _zone_roman(cfg.get("zone") or cfg.get("Z"))
+    need = 1.5 if zone == "V" else 1.0
+    cl = "IS 800:2026 18.13.3"
+    out = []
+    for j in model_data.get("joints") or []:
+        conn = j.get("connection") or {}
+        for b in j.get("beams") or []:
+            m = _jm(model_data, b)
+            p = _props(m)
+            fy, _ = _fy(m, p, cfg)
+            if not fy:
+                out.append(_na("ndf_connection_moment", clause=cl, cite="1.2 Mp", member=m.get("id"),
+                               reason="beam grade not resolved"))
+                continue
+            Mdem = need * 1.2 * p["Zx"] * fy
+            cite = ("connection of the lateral-force-resisting frame for the full member capacity: 1.2 Mp of the "
+                    "beam (owner ruling D-T7, as the PEB knees)%s; joint %s" % (" x 1.5 (Zone V)" if need > 1 else "",
+                                                                                 j.get("id")))
+            cap = conn.get("moment_capacity_Nmm")
+            out.append(_chk("ndf_connection_moment", Mdem, cap, clause=cl, member=m["id"], cite=cite,
+                            capacity_cite=conn.get("cite")) if cap else
+                       _chk("ndf_connection_moment", Mdem, None, clause=cl, member=m["id"], ok=None, cite=cite,
+                            reason="connection moment capacity not declared (cfg['connections']['beam_column'])"))
+            Lc, Vg = b.get("L_clear_mm"), b.get("V_gravity_N")
+            if Lc and Vg is not None:
+                vcap = conn.get("shear_capacity_N")
+                Vdem = abs(Vg) + 2.0 * Mdem / Lc
+                vcite = "shear of 1.2DL+0.5LL plus 2 x (1.2 Mp)/L' (with the joint moment); joint %s" % j.get("id")
+                out.append(_chk("ndf_connection_shear", Vdem, vcap, clause=cl, member=m["id"], cite=vcite) if vcap else
+                           _chk("ndf_connection_shear", Vdem, None, clause=cl, member=m["id"], ok=None, cite=vcite,
+                                reason="connection shear capacity not declared"))
+    return out
+
+
 def section12_checks(system, model_data, cfg=None):
     """Check the selected IS 800 edition and applicable IS 18168 frame provisions."""
     cfg = cfg or {}
@@ -2475,6 +2532,11 @@ def section12_checks(system, model_data, cfg=None):
                                     seismic and bool((cols.get(b.get("column_member_id")) or {}).get("sfrs", True)))))
                               for b in model_data.get("bases") or []])
             checks_ndf = extra_systems + (base_checks("NDF", md_ndf, cfg) if md_ndf["bases"] else [])
+            checks_ndf += ndf_joint_checks(model_data, cfg)
+            conns_ndf = {c.get("member_id"): c for c in (model_data.get("connections") or [])
+                         if c.get("kind") == "brace_end"}
+            for m in _members(model_data, "brace"):
+                checks_ndf += brace_connection_checks("NDF", m, conns_ndf.get(m["id"]), model_data, cfg)
             oks = [c.get("ok") for c in checks_ndf]
             ok = False if False in oks else (None if None in oks else True)
             dcs = [c["dc"] for c in checks_ndf if isinstance(c.get("dc"), (int, float))]
