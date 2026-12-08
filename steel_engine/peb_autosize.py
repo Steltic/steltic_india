@@ -458,6 +458,16 @@ def member_web_fy(sec, member_grade="E350"):
     return float(I8.fy_is2062(member_grade or "E350", I8.governing_thickness_mm(p)))
 
 
+def _floor1(x):
+    """x rounded down to 0.1 mm (a strip width: never wider than the geometry gives)."""
+    return math.floor(float(x) * 10.0 + 1e-6) / 10.0
+
+
+def _ceil1(x):
+    """x rounded up to 0.1 mm (a lever arm to the weld toe: never shorter than the geometry gives)."""
+    return math.ceil(float(x) * 10.0 - 1e-6) / 10.0
+
+
 def ep_dict(sec, *, t, d_bolt, n_out, n_in, pitch, b_plate, grade="10.9", plate_grade="E250", ext=60.0, weld=8.0,
             gauge=None, web_doubler=0.0, member_fy=None, doubler_grade="E250"):
     """The extended end plate of the PEB golds (their bolted_end_plate helper, identical arithmetic): n_out rows
@@ -479,7 +489,7 @@ def ep_dict(sec, *, t, d_bolt, n_out, n_in, pitch, b_plate, grade="10.9", plate_
             [{"h_mm": round(hf - ext - k * pitch, 1), "n_pairs": 1} for k in range(n_in)
              if hf - ext - k * pitch >= hf / 2.0 - 1.0])
     return {"rows": rows, "d_mm": d_bolt, "grade": grade, "t_plate_mm": t, "fy_plate_MPa": plate_fy(t, plate_grade),
-            "plate_grade": plate_grade, "be_mm": round(min(pitch, b_plate / 2.0), 1), "lv_mm": round(lv, 1),
+            "plate_grade": plate_grade, "be_mm": _floor1(min(pitch, b_plate / 2.0)), "lv_mm": _ceil1(lv),
             "le_mm": min(50.0, (b_plate - g) / 2.0), "pretensioned": True, "bolt_type": "HSFG",
             "web_t_mm": float(p["tw"]) + float(web_doubler), "web_fy_MPa": round(float(member_fy), 2), "hf_mm": hf}
 
@@ -552,11 +562,14 @@ def pitch_of(par, sec):
 
 
 def make_ep(par, sec):
-    gauge = par.get("gauge") if (par.get("gauge") and par["d"] < 30) or par.get("gauge_fixed") else None
+    """The end plate of a joint's parameters, at the joint spec's declared gauge (spec gauge_mm, which the engine
+    checks the strip geometry with: peb_checks.end_plate_geometry_limits); the bolt-size default (120 for M30 and
+    above, 110 below) only when the spec declares none.  Fix 2026-12: the declared gauge was dropped unless
+    gauge_fixed, so a knee re-sized from M30 to M24 carried lv at the 110 default while the engine took the declared
+    120 and replaced lv (warehouse1, Ex2-Ex4 Gemini runs)."""
     return ep_dict(sec, t=par["t"], d_bolt=par["d"], n_out=par["n_out"], n_in=par["n_in"], pitch=pitch_of(par, sec),
                    b_plate=par["b_plate"], grade=par["grade"], plate_grade=par["plate_grade"],
-                   web_doubler=par["web_doubler"], member_fy=par["member_fy"],
-                   gauge=par.get("gauge") if par.get("gauge_fixed") else None)
+                   web_doubler=par["web_doubler"], member_fy=par["member_fy"], gauge=par.get("gauge"))
 
 
 def _bom_item(items, name):
