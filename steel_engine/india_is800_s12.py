@@ -891,8 +891,17 @@ def brace_connection_checks(system, m, conn, model_data, cfg):
                                         eor_exception=None if fourth else (cfg or {}).get("eor_weld_exception")), id="12.4.2_weld_type",
                         member=m["id"]))
     if bolted:
-        out.append(_critical_bolts(conn, m["id"], True) if fourth else
-                   dict(C.hsfg_gate(conn.get("bolt_type")), id="12.4.1_bolt_type", member=m["id"]))
+        if fourth and str(system or "").strip().upper() == "NDF":
+            # 18.4.1 qualifies bolts in the critical (dissipative) zones of a ductile system; the NDF route
+            # (18.3.5 / 18.13) has none: its connections are designed for full member capacity (18.13.3)
+            out.append(_chk("12.4.1_bolt_type", conn.get("bolt_type"), None, member=m["id"],
+                            clause="IS 800:2026 18.4.1", cite="Bolt qualification in a seismic critical zone.",
+                            dc=None, ok=True, not_applicable=True,
+                            reason="NDF route (18.13): no dissipative critical zone; the connection carries the full "
+                                   "member capacity (18.13.3)."))
+        else:
+            out.append(_critical_bolts(conn, m["id"], True) if fourth else
+                       dict(C.hsfg_gate(conn.get("bolt_type")), id="12.4.1_bolt_type", member=m["id"]))
     if bolted and w:
         out.append(dict(C.no_load_sharing_gate(conn.get("bolts_and_welds_share")), id="12.4.3_no_load_sharing",
                         member=m["id"]))

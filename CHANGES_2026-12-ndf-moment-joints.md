@@ -48,7 +48,7 @@ template does, got "not evaluated" NDF qualification rows unless it also copied 
 
 ## Tests
 
-`tests/test_ndf_moment_joints_2026_12.py` (7 tests):
+`tests/test_ndf_moment_joints_2026_12.py` (8 tests):
 - moment and shear rows against the declared capacity;
 - a weak joint fails, and an undeclared one is not evaluated;
 - the Zone V factor, and PEB jobs skipped;
@@ -56,3 +56,12 @@ template does, got "not evaluated" NDF qualification rows unless it also copied 
 - a top-level `ndf` reaches section12, and `section12_inputs` wins;
 - the NDF brace connection force is fy Ag / γm0 (×1.5 in Zone V) at 18.13.3;
 - NDF braces have no ductile brace-end rows, while OCBF braces keep them.
+- an NDF bolted brace end has no 18.4.1 critical-zone bolt row, while OCBF keeps it.
+
+## Follow-up: NDF brace-end bolts (R5 Ex2)
+
+The R5 Ex2 PEB rebuild on #62 left 24 rows open as "not evaluated". The cause was a 2026 brace end bolted with HSFG and no
+`fully_tensioned` declaration, which was put through the 18.4.1 critical-zone bolt qualification. That rule belongs to the
+dissipative zones of a ductile system. The NDF route (18.3.5 / 18.13) has no such zones, because its connections carry
+the full member capacity (18.13.3). On NDF the row is now not applicable, with that reason. Ductile systems are
+unchanged.
