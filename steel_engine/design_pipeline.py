@@ -1295,6 +1295,8 @@ def section12_cfg(cfg):
                    is18168_table2=cfg.get("is18168_table2"))
     s12_cfg.update({k: cfg[k] for k in ("occupancy", "scwb_pu_basis", "beam_lateral_bracing", "is800_edition",
                                         "system_x", "system_y", "imf_as_smrf") if k in cfg})
+    if cfg.get("ndf") and not s12_cfg.get("ndf"):   # 18.3.5 / 18.13 declaration at the top level (fix 2026-12)
+        s12_cfg["ndf"] = cfg["ndf"]
     if cfg.get("truss_connections"):        # MSME (2026-10): the knee checks (12.10.2.1 / 12.10.2.4) read the specs
         s12_cfg["truss_connections"] = cfg["truss_connections"]
     if cfg.get("peb_rules"):                                        # PEB-LEVERS: base_shear_key switch (base_checks)
@@ -1795,6 +1797,7 @@ def design_india(name, cfg, outdir):
         nodes = {nd: tuple(ops.nodeCoord(nd)) for nd in ops.getNodeTags()}
         frame = {m["id"] for m in md["members"] if m.get("sfrs")}
         md["joints"] = S12.joints_from_model(nodes, md["members"], frame_members=frame)
+        md["peb_job"] = bool(_PB is not None and _peb)      # NDF joints: PEB knees are peb_checks' (D-T7)
         if _PB is not None and _peb:
             # PEB (2026-10, owner ruling D-T7): members enter the joint with the section at the joint face
             for j in md["joints"]:
