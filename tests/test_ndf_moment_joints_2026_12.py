@@ -102,3 +102,16 @@ def test_ndf_brace_connection_has_no_ductile_brace_end_rows():
     assert not ids & {"brace_connection_rotation", "brace_conn_1p2Mp"}
     ids_o = {r.get("id") for r in S12.brace_connection_checks("OCBF", br, {}, md, CFG)}
     assert "brace_connection_rotation" in ids_o
+
+
+def test_ndf_bolted_brace_end_has_no_critical_zone_bolt_row():
+    """18.4.1 critical-zone bolt qualification is a ductile-system rule: on NDF a bolted HSFG brace end is not held
+    open for an undeclared 'fully_tensioned' (the R5 Ex2 PEB rebuild: 24 brace ends 'not evaluated')."""
+    br = {"id": "e9", "role": "brace", "section": "CHS127X4.5", "grade": "YSt 310", "process": "HFS",
+          "is800_edition": "2026"}
+    md = {"members": [br], "joints": [], "bases": []}
+    conn = {"kind": "brace_end", "bolt_type": "HSFG", "bolts": {"n_bolts": 8, "d_mm": 20, "grade": "10.9"}}
+    row = [r for r in S12.brace_connection_checks("NDF", br, conn, md, CFG) if r.get("id") == "12.4.1_bolt_type"]
+    assert len(row) == 1 and row[0]["ok"] is True and row[0].get("not_applicable") is True
+    row_o = [r for r in S12.brace_connection_checks("OCBF", br, conn, md, CFG) if r.get("id") == "12.4.1_bolt_type"]
+    assert len(row_o) == 1 and row_o[0]["ok"] is None
